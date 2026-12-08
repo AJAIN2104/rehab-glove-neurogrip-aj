@@ -5,14 +5,9 @@ import urllib.request
 import urllib.error
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--profile', type=int, required=True)
-    parser.add_argument('--server', default='http://127.0.0.1:5000')
-    args = parser.parse_args()
-
+def run_calibration(profile, server='http://127.0.0.1:5000'):
     def post(path, data=None):
-        req = urllib.request.Request(args.server + '/api/' + path,
+        req = urllib.request.Request(server + '/api/' + path,
             data=json.dumps(data or {}).encode(), headers={'Content-Type': 'application/json'}, method='POST')
         try:
             with urllib.request.urlopen(req, timeout=3) as response:
@@ -20,7 +15,7 @@ def main():
         except urllib.error.HTTPError as exc:
             raise ValueError(json.load(exc).get('error', str(exc))) from exc
 
-    post(f'profiles/{args.profile}/calibration/start')
+    post(f'profiles/{profile}/calibration/start')
     try:
         for pose, prompt in [('baseline', 'Keep your hand straight, or in your comfortable starting pose.'),
                              ('curl', 'Curl your fingers comfortably; never force the movement.')]:
@@ -44,6 +39,14 @@ def main():
     except (KeyboardInterrupt, ValueError):
         post('calibration/cancel')
         print('\nCalibration cancelled; previous saved calibration kept.')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--profile', type=int, required=True)
+    parser.add_argument('--server', default='http://127.0.0.1:5000')
+    args = parser.parse_args()
+    run_calibration(args.profile, args.server)
 
 
 if __name__ == '__main__':

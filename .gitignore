@@ -9,3 +9,4 @@ arduino-cli.local.yaml
 !.env.example
 user-export.json
 firmware/RehabGlove/config.h
+.connection.json

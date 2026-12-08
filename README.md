@@ -2,6 +2,16 @@
 
 ESP32 DevKit firmware + local Python/Flask JSON backend. No website or hand visualizer is built yet, as requested. The live API is ready to drive a visualizer later. Four sensors cover index, middle, ring and pinky; there is no thumb measurement.
 
+## Quick start — one window
+
+After uploading the firmware once, double-click **Start Glove.cmd**. Python 3.10+ must be installed and available on PATH. On the first launch, keep your computer connected to the internet while it installs missing dependencies into a local virtual environment. Once the connection menu appears, join **RehabGlove** Wi-Fi. On later launches, simply join RehabGlove Wi-Fi and double-click the launcher.
+
+Press Enter for Wi-Fi. The default IP is already filled in. It reads the device key from your local firmware configuration when available; otherwise it asks once using hidden input. Connection settings are saved in `.connection.json` on this computer and excluded from Git. This file contains the shared device key in plaintext; keep it private. Option 4 replaces saved Wi-Fi settings.
+
+Once connected, choose an existing user or type a new name, then use the menu to **calibrate**, view readings, record movement, identify a pattern or request practice candidates. No second terminal, environment variables or API commands are needed. USB is option 2 and automatically selects a single matching USB serial adapter; multiple adapters get a selection prompt. Demo is option 3. The launcher never arms assistance and sends STOP when exiting.
+
+The one-time firmware upload and computer Wi-Fi join are still required. For a router connection, use its assigned glove IP once; AP+STA support is unchanged. Advanced manual commands follow below.
+
 ## Hardware and data flow
 
 ESP32 samples at 20 Hz. Flask polls via Wi-Fi at up to 20 Hz, or reads USB serial at 115200 baud. SQLite saves profiles, calibrations and recorded sessions on the computer.
@@ -160,4 +170,4 @@ python -m unittest discover -s tests -v
 
 Tests cover reversed dividers, measured and unmeasured baseline calibration, weak/unstable capture rejection, assistance interlocks, stale/duplicate/rebooted/gapped telemetry, session export, experimental matching and bounded practice candidates. Synthetic tests do not establish medical accuracy or real-user identification performance. Hardware validation still requires your actual glove.
 
-Development verification: 18 backend tests passed; a real local HTTP request returned the synthetic live frame successfully. Firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (937,303 bytes flash, 48,108 bytes globals). No firmware was uploaded and no physical glove or live AP/STA connection was tested.
+Development verification: 26 backend and launcher tests passed; a real local HTTP request returned the synthetic live frame successfully. The one-window launcher was exercised through demo connection, user creation and shutdown. Firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (937,303 bytes flash, 48,108 bytes globals). No firmware was uploaded and no physical glove or live AP/STA connection was tested.
