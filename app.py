@@ -73,13 +73,14 @@ class Stream:
         return rows
 
 
-def serial_worker(stream, port):
+def serial_worker(stream, port, stop_event=None):
     import serial
-    while True:
+    stop_event = stop_event or threading.Event()
+    while not stop_event.is_set():
         try:
             with serial.Serial(port, 115200, timeout=.2, write_timeout=.2) as connection:
                 stream.port = connection
-                while True:
+                while not stop_event.is_set():
                     line = connection.readline(1024)
                     if not line:
                         continue
@@ -93,10 +94,13 @@ def serial_worker(stream, port):
                 stream.samples.clear()
                 stream.latest = None
             stream.port = None
-            time.sleep(1)
+            stop_event.wait(1)
+        finally:
+            stream.port = None
 
 
-def wifi_worker(stream, address, token):
+def wifi_worker(stream, address, token, stop_event=None):
+    stop_event = stop_event or threading.Event()
     base = 'http://' + address.rstrip('/')
     def command(command):
         req = urllib.request.Request(base + '/api/command', data=command.encode(),
@@ -107,7 +111,7 @@ def wifi_worker(stream, address, token):
         except urllib.error.HTTPError as exc:
             raise ValueError(f'Device rejected {command} (HTTP {exc.code}); check key, stop input and firmware assistance settings') from exc
     stream.command_sender = command
-    while True:
+    while not stop_event.is_set():
         started = time.monotonic()
         try:
             req = urllib.request.Request(base + '/api/data', headers={'X-Glove-Key': token})
@@ -118,7 +122,7 @@ def wifi_worker(stream, address, token):
                 stream.error = str(exc)
                 stream.samples.clear()
                 stream.latest = None
-        time.sleep(max(0, .05 - (time.monotonic() - started)))
+        stop_event.wait(max(0, .05 - (time.monotonic() - started)))
 
 
 def create_app(db_path=None, stream=None):

@@ -2,7 +2,17 @@
 
 ESP32 DevKit firmware + local Python/Flask JSON backend. No website or hand visualizer is built yet, as requested. The live API is ready to drive a visualizer later. Four sensors cover index, middle, ring and pinky; there is no thumb measurement.
 
-## Quick start — one window
+## Desktop app — no terminal
+
+Double-click **Glove.pyw**, or the **Rehab Glove** Desktop shortcut on the configured computer. All controls are in a native window: **Connect**, **Live hand**, **Calibration**, **Sessions** and **User settings**. Python with Tkinter must be installed; missing Flask/serial components are installed behind a graphical progress screen on first launch. Keep internet connected for that first setup.
+
+Power on the glove, choose Wi-Fi and press **Connect**. The app can join its Wi-Fi automatically using the saved network name/password. Credentials are loaded from the local firmware configuration; change them under **Connection settings** if needed. The first firmware upload is still required. Automatic Wi-Fi joining requires a working Windows Wi-Fi adapter and matching glove credentials; router mode can use the computer's existing network. The desktop app does not upload firmware itself.
+
+Create a user with **New user**, then use **Calibration**: start, hold straight, capture, curl comfortably, capture and save. Everything is button-driven. **Live hand** shows a schematic that follows calibrated curl, plus raw readings and estimated angles. Without measured angle references it shows percentages. Demo mode includes steady calibration poses for trying the workflow without hardware.
+
+**Sessions** records movement and shows experimental pattern matches or practice candidates. **User settings** stores approved practice limits. The app never arms assistance. Connection details, including the shared key and Wi-Fi password, are saved only in the ignored `.connection.json` file on this computer; keep that file private.
+
+## Alternative terminal launcher
 
 After uploading the firmware once, double-click **Start Glove.cmd**. Python 3.10+ must be installed and available on PATH. On the first launch, keep your computer connected to the internet while it installs missing dependencies into a local virtual environment. Once the connection menu appears, join **RehabGlove** Wi-Fi. On later launches, simply join RehabGlove Wi-Fi and double-click the launcher.
 
@@ -170,4 +180,4 @@ python -m unittest discover -s tests -v
 
 Tests cover reversed dividers, measured and unmeasured baseline calibration, weak/unstable capture rejection, assistance interlocks, stale/duplicate/rebooted/gapped telemetry, session export, experimental matching and bounded practice candidates. Synthetic tests do not establish medical accuracy or real-user identification performance. Hardware validation still requires your actual glove.
 
-Development verification: 26 backend and launcher tests passed; a real local HTTP request returned the synthetic live frame successfully. The one-window launcher was exercised through demo connection, user creation and shutdown. Firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (937,303 bytes flash, 48,108 bytes globals). No firmware was uploaded and no physical glove or live AP/STA connection was tested.
+Development verification: 32 backend, launcher and desktop-service tests passed, including demo baseline/curl calibration through real local HTTP requests, reconnect/disconnect cleanup and Wi-Fi failure handling. The native desktop window was opened and visually inspected. Firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (937,303 bytes flash, 48,108 bytes globals). No firmware was uploaded and no physical glove or live AP/STA connection was tested.
