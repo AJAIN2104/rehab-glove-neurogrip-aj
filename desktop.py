@@ -188,7 +188,7 @@ class GloveWindow:
         canvas.create_text(center-225,160,text='Thumb\nunmeasured',fill='#40546c',font=('Segoe UI',10))
         for i,(name,length) in enumerate(zip(('Index','Middle','Ring','Pinky'),(125,145,130,100))):
             x=center-95+i*63
-            curl=curls[i] if curls else 0
+            curl=curls[i] if curls and curls[i] is not None else 0
             y=170-length*(1-.70*curl/100)
             canvas.create_line(x,170,x,y,fill='#2676cc',width=32,capstyle='round')
             canvas.create_oval(x-9,y-9,x+9,y+9,fill='#61b5f5',outline='')
@@ -387,7 +387,7 @@ class GloveWindow:
             angles=self.service.engine.angles(self.profile_id,sample['raw'])
         for i,name in enumerate(('Index','Middle','Ring','Pinky')):
             self.readings.item(str(i),values=(name,sample['raw'][i] if fresh else '—',
-                f'{curls[i]:.0f}%' if curls else '—',f'{angles[i]:.1f}°' if angles and angles[i] is not None else '—'))
+                f'{curls[i]:.0f}%' if curls and curls[i] is not None else '—',f'{angles[i]:.1f}°' if angles and angles[i] is not None else '—'))
         self.draw_hand(curls)
         self.root.after(200,self.tick)
 

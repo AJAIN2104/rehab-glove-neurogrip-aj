@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const names = ['Index', 'Middle', 'Ring', 'Pinky'];
 const state = {profile:null, profiles:[], current:null, mode:null, connected:false, calibration:false, recording:false, updating:false, recordId:0, noticeTimer:null, stopped:false};
 const targetCurl = [0,0,0,0], drawnCurl = [0,0,0,0];
+state.minZeroRevision=0;
 
 async function api(path, data, method) {
   const controller = new AbortController();
@@ -24,6 +25,7 @@ function notify(message, error=false) {
   $('notice').textContent = message;
   $('notice').classList.toggle('error', error);
   $('notice').hidden = false;
+  if(error) $('notice').scrollIntoView({block:'nearest',behavior:'smooth'});
   if (!error) state.noticeTimer = setTimeout(() => {$('notice').hidden=true;}, 8000);
 }
 function safe(action) { return async event => { try { await action(event); } catch(error) { notify(error.message, true); } }; }
@@ -41,8 +43,9 @@ window.addEventListener('hashchange',navigate);
 function buildCards() {
   names.forEach((name,i) => {
     const card = document.createElement('article'); card.className='finger-card';
-    card.innerHTML=`<h3><span class="finger-dot"></span>${name}</h3><div class="angle-value" id="value-${i}">—</div><div class="angle-label" id="unit-${i}">awaiting calibration</div><progress id="curl-${i}" max="100" value="0" aria-label="${name} curl"></progress><div class="finger-meta"><span id="raw-${i}">ADC —</span><span id="percent-${i}">Curl —</span></div>`;
+    card.innerHTML=`<h3><span class="finger-dot"></span>${name}</h3><div class="angle-value" id="value-${i}">—</div><div class="angle-label" id="unit-${i}">awaiting calibration</div><progress id="curl-${i}" max="100" value="0" aria-label="${name} curl"></progress><div class="finger-meta"><span id="raw-${i}">Raw ADC —</span><span id="delta-${i}">Change —</span><span id="percent-${i}">Curl —</span></div><p class="sensor-warning" id="health-${i}"></p>`;
     $('finger-cards').append(card);
+    const diagnostic=document.createElement('div');diagnostic.id=`cal-reading-${i}`;diagnostic.textContent=name+': waiting for data';$('cal-readings').append(diagnostic);
     for(const [parent,prefix] of [['angle-fields','reference'],['limit-fields','limit']]) {
       const label=document.createElement('label'); label.textContent=name;
       const input=document.createElement('input'); input.id=`${prefix}-${i}`; input.type='number';input.min='0'; input.max='180'; input.step='0.1';input.placeholder=prefix==='limit'?'Approved degrees':'Optional degrees';
@@ -75,10 +78,10 @@ async function selectProfile(id) {
   renderUser();await loadModel();
 }
 function renderUser() {
-  const user=state.current, calibrated=!!user?.curl;
+  const user=state.current, calibrated=!!user?.curl?.some(Boolean), ready=user?.curl?.filter(Boolean).length || 0;
   $('user-name').textContent=user?.name || 'Make it yours';
   $('user-initial').textContent=user?.name?.slice(0,1).toUpperCase() || '?';
-  $('user-detail').textContent=user ? (calibrated?'Your baseline is saved. Each reading uses your personal calibration.':'Your profile is ready. Capture a baseline to personalize your glove.') : 'Choose a profile to keep your calibration and movement recordings together.';
+  $('user-detail').textContent=user ? (calibrated?`${ready} of 4 fingers calibrated. ${ready<4?'Review the flagged sensors in Calibration.':'Each reading uses your personal baseline.'}`:'Your profile is ready. Capture a baseline to personalize your glove.') : 'Choose a profile to keep your calibration and movement recordings together.';
   $('new-user-card').textContent=user?'Create another user':'Create a user';
   $('next-title').textContent=calibrated?'Ready for a little movement':'Start with a baseline';
   $('next-copy').textContent=calibrated?'Open a short session to record how your fingers move today.':'A straight-hand and comfortable-curl capture make these readings personal to you.';
@@ -126,11 +129,11 @@ function calibrationState(step) {
     setTimeout(()=>{if(state.calibration && !button.hidden){button.disabled=false;$('cal-wait').textContent='Ready to capture when you are.';}},2000);
   } else $('cal-wait').textContent='';
 }
-async function startCalibration() { requireLive();requireIdle();const pid=requireProfile();await api(`profiles/${pid}/calibration/start`,{});await setDemoPose('straight');calibrationState('straight'); }
+async function startCalibration() { requireLive();requireIdle();const pid=requireProfile();$('cal-message').textContent='';await api(`profiles/${pid}/calibration/start`,{});await setDemoPose('straight');calibrationState('straight'); }
 async function captureBaseline() {
   $('cal-baseline').disabled=true;
   try { await api('calibration/baseline',{});await setDemoPose('curl');calibrationState('curl'); }
-  catch(error){$('cal-baseline').disabled=false;throw error;}
+  catch(error){$('cal-baseline').disabled=false;$('cal-message').textContent=error.message;throw error;}
 }
 async function captureCurl() {
   const values=names.map((_,i)=>$(`reference-${i}`).value.trim());
@@ -138,9 +141,13 @@ async function captureCurl() {
   if(angles.some(value=>value!==null && (!Number.isFinite(value)||value<=0||value>180))) throw new Error('Enter measured angles between 0 and 180°, or leave blank.');
   $('cal-curl').disabled=true;
   try {
-    await api('calibration/curl',angles.every(v=>v===null)?{}:{angles_deg:angles});await api('calibration/finish',{});
-    await setDemoPose('move');calibrationState('save');await selectProfile(state.profile);notify('Calibration saved for '+state.current.name+'.');
-  } catch(error){$('cal-curl').disabled=false;throw error;}
+    await api('calibration/curl',angles.every(v=>v===null)?{}:{angles_deg:angles});const result=await api('calibration/finish',{});
+    await setDemoPose('move');calibrationState('save');await selectProfile(state.profile);
+    const ready=result.quality.filter(q=>q.usable).length;
+    $('cal-title').textContent=`${ready} of 4 fingers calibrated`;
+    $('cal-message').textContent=result.quality.map(q=>`${q.finger[0].toUpperCase()+q.finger.slice(1)}: ${q.span_adc} ADC change · ${q.reason}`).join('\n');
+    notify(`Saved calibration for ${ready} of 4 fingers. Working sensors update independently.`);
+  } catch(error){$('cal-curl').disabled=false;$('cal-message').textContent=error.message;throw error;}
 }
 async function cancelCalibration() {await api('calibration/cancel',{});await setDemoPose('move');calibrationState('idle');notify('Calibration cancelled. Your saved baseline is unchanged.');}
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -178,6 +185,7 @@ async function poll() {
   try {
     const live=await api('live'+(state.profile?`?profile_id=${state.profile}`:''));
     if(state.stopped) return;
+    if((live.zero_revision || 0)<state.minZeroRevision) {setTimeout(poll,250);return;}
     state.connected=live.connected;
     $('status-dot').classList.toggle('connected',live.connected);
     $('connection-title').textContent=live.connected?(state.mode==='Demo'?'Demo glove connected':'Your glove is connected'):(state.mode?'Waiting for your glove':'Your glove is waiting');
@@ -195,8 +203,11 @@ async function poll() {
       const display=value=>(Math.abs(value)<.5?0:value).toFixed(0);
       $(`value-${i}`).textContent=degrees!==null && degrees!==undefined?display(degrees)+'°':percent!==null && percent!==undefined?display(percent)+'%':delta!==null && delta!==undefined?display(delta):'—';
       $(`unit-${i}`).textContent=degrees!==null && degrees!==undefined?'bend change from startup':percent!==null && percent!==undefined?'curl change from startup':delta!==null && delta!==undefined?'sensor change · ADC':'waiting for baseline';
-      $(`raw-${i}`).textContent='Change '+(delta!==null && delta!==undefined?display(delta)+' ADC':'—');
-      $(`raw-${i}`).title=live.connected?'Actual raw ADC: '+live.sample.raw[i]:'';
+      $(`raw-${i}`).textContent='Raw ADC '+(live.connected?live.sample.raw[i]:'—');
+      $(`delta-${i}`).textContent='Change '+(delta!==null && delta!==undefined?display(delta)+' ADC':'—');
+      $(`health-${i}`).textContent=live.sensor_health?.[i]?.near_rail?'Near ADC limit · check sensor wiring':'';
+      const reading=live.calibration_readings?.[i];
+      $(`cal-reading-${i}`).textContent=reading?`${names[i]} · raw ${reading.raw} · straight ${reading.open_raw ?? 'not captured'} · change ${reading.change_adc ?? '—'}`:`${names[i]} · waiting for data`;
       $(`percent-${i}`).textContent='Curl '+(percent!==null && percent!==undefined?display(percent)+'%':'—');
       $(`curl-${i}`).value=Math.max(0,Math.min(100,percent || 0));
       targetCurl[i]=Math.max(0,Math.min(100,percent ?? (preview && delta!==null && delta!==undefined?delta/8:0)));
@@ -253,7 +264,19 @@ $('connection-form').addEventListener('submit',async event=>{
 });
 $('disconnect').addEventListener('click',safe(async()=>{requireIdle();await api('connection/disconnect',{});state.mode=null;notify('Glove disconnected.');}));
 $('stop').addEventListener('click',safe(async()=>{if(state.recording)cancelRecord();await api('stop',{});notify('Stop command sent. Use the physical release if tension remains.');}));
-$('zero-sensors').addEventListener('click',safe(async()=>{requireIdle();requireLive();await api('zero',{});notify('All four sensors zeroed at your current pose. Saved calibration is unchanged.');}));
+$('zero-sensors').addEventListener('click',safe(async()=>{
+  try {
+    if(state.updating)throw new Error('Wait for the firmware update to finish.');requireLive();
+    const result=await api('zero',{});state.minZeroRevision=result.zero_revision;
+    targetCurl.fill(0);drawnCurl.fill(0);
+    for(let i=0;i<4;i++) {
+      const hasDegrees=!!state.current?.calibration?.[i],hasCurl=!!state.current?.curl?.[i];
+      $(`value-${i}`).textContent=hasDegrees?'0°':hasCurl?'0%':'0';$(`delta-${i}`).textContent='Change 0 ADC';$(`curl-${i}`).value=0;
+    }
+    $('zero-message').textContent='Zero set for all four displays. Raw ADC values stay unchanged; changes now start from this pose. Small sensor jitter may remain.';
+    notify('All four sensors zeroed at your current pose. Calibration captures are unchanged.');
+  } catch(error) {$('zero-message').textContent=error.message;throw error;}
+}));
 for(const id of ['new-profile-open','new-user-card','profile-create']) $(id).addEventListener('click',safe(async()=>{requireIdle();$('user-dialog').showModal();}));
 $('user-form').addEventListener('submit',safe(async event=>{event.preventDefault();requireIdle();const result=await api('profiles',{name:$('new-name').value.trim()});await loadProfiles(result.id);$('user-dialog').close();$('new-name').value='';notify('User created. You can now capture a baseline.');}));
 $('profile-select').addEventListener('change',safe(async()=>{requireIdle();await selectProfile($('profile-select').value);}));

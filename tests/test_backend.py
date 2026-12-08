@@ -54,7 +54,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(angle(1500, [1000,2000,0,80]),40)
         self.assertEqual(angle(1500, [2000,1000,0,80]),40)
         self.assertEqual(angle(3000, [1000,2000,0,80]),80)
-        with self.assertRaises(ValueError): angle(1000,[1000,1020,0,80])
+        with self.assertRaises(ValueError): angle(1000,[1000,1002,0,80])
 
     def test_first_valid_sample_zeroes_each_sensor_independently(self):
         raw=[1200,1700,2300,2900]
@@ -90,17 +90,19 @@ class BackendTests(unittest.TestCase):
         with patch('app.time.monotonic',return_value=time.monotonic()+2):
             self.assertEqual(self.client.post('/api/zero',json={}).status_code,400)
 
-    def test_fault_or_active_assistance_cannot_become_zero_baseline(self):
+    def test_active_assistance_cannot_become_zero_baseline(self):
         self.fill(1000,armed=True)
         self.assertIsNone(self.stream.zero_baseline)
         self.assertEqual(self.client.post('/api/zero',json={}).status_code,400)
         self.fill(1000,fault='sensor_rail')
-        self.assertIsNone(self.stream.zero_baseline)
-        self.assertEqual(self.client.post('/api/zero',json={}).status_code,400)
+        self.assertEqual(self.client.post('/api/zero',json={}).status_code,200)
 
-    def test_zero_is_blocked_during_calibration(self):
+    def test_display_zero_during_calibration_preserves_captures(self):
         self.start();self.fill()
-        self.assertEqual(self.client.post('/api/zero',json={}).status_code,400)
+        self.client.post('/api/calibration/baseline')
+        captured=dict(self.stream.calibration['open'])
+        self.assertEqual(self.client.post('/api/zero',json={}).status_code,200)
+        self.assertEqual(self.stream.calibration['open'],captured)
 
     def test_baseline_percent_without_invented_degrees(self):
         self.calibrate()
@@ -117,10 +119,45 @@ class BackendTests(unittest.TestCase):
     def test_weak_calibration_rejected(self):
         self.start(); self.fill()
         self.client.post('/api/calibration/baseline')
-        self.fill(1020)
+        self.fill(1002)
         self.client.post('/api/calibration/curl',json={})
         self.assertEqual(self.client.post('/api/calibration/finish').status_code,400)
         self.assertIsNone(self.engine.profile(self.pid)['curl'])
+
+    def test_small_but_quiet_curl_is_accepted(self):
+        self.start();self.fill(154)
+        self.client.post('/api/calibration/baseline')
+        self.fill(134)
+        self.client.post('/api/calibration/curl',json={})
+        result=self.client.post('/api/calibration/finish')
+        self.assertEqual(result.status_code,200)
+        self.fill(144)
+        live=self.client.get(f'/api/live?profile_id={self.pid}').json
+        self.assertEqual(live['curl_percent'],[50]*4)
+        self.assertEqual(live['relative_curl_percent'],[50]*4)
+
+    def test_flat_sensor_does_not_block_other_fingers(self):
+        self.engine.save_calibration(self.pid,
+            {0:[101,0,0],1:[154,0,0],2:[0,0,0],3:[25,0,0]},
+            {0:[81,None,0],1:[134,None,0],2:[0,None,0],3:[11,None,0]})
+        profile=self.engine.profile(self.pid)
+        self.assertEqual(profile['curl'],[[101,81],[154,134],None,[25,11]])
+        self.assertEqual(self.engine.curl_percent(self.pid,[91,144,0,18]),[50,50,None,50])
+        self.assertFalse(profile['quality'][2]['usable'])
+
+    def test_small_change_indistinguishable_from_noise_is_rejected(self):
+        with self.assertRaisesRegex(ValueError,'noise'):
+            self.engine.save_calibration(self.pid,{i:[1000,0,6] for i in range(4)},
+                {i:[1020,None,6] for i in range(4)})
+
+    def test_low_and_zero_channels_can_be_display_zeroed(self):
+        self.stream.accept({'type':'sample','boot':1,'ms':50,'raw':[101,154,0,11],'fault':'sensor_rail'})
+        response=self.client.post('/api/zero',json={})
+        self.assertEqual(response.status_code,200)
+        live=self.client.get('/api/live').json
+        self.assertEqual(live['zeroed_raw'],[0]*4)
+        self.assertEqual(live['sample']['raw'],[101,154,0,11])
+        self.assertTrue(live['sensor_health'][2]['near_rail'])
 
     def test_unstable_pose_rejected(self):
         self.start(); self.fill()

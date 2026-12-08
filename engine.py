@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 FINGERS = ('index', 'middle', 'ring', 'pinky')
+MIN_ADC_SPAN = 5
 
 
 def finite(value):
@@ -18,8 +19,8 @@ def finite(value):
 
 def angle(raw, calibration):
     r0, r1, a0, a1 = map(finite, calibration)
-    if abs(r1 - r0) < 100 or not 0 <= a0 < a1 <= 180:
-        raise ValueError('Calibration needs >=100 ADC counts and two measured angles, 0 <= a0 < a1 <= 180')
+    if abs(r1 - r0) < MIN_ADC_SPAN or not 0 <= a0 < a1 <= 180:
+        raise ValueError('Calibration endpoints need distinct readings (at least 5 ADC counts) and valid measured angles')
     estimate = a0 + (finite(raw) - r0) * (a1 - a0) / (r1 - r0)
     return round(max(a0, min(a1, estimate)), 2)
 
@@ -46,6 +47,8 @@ class Engine:
             ''')
             if 'curl' not in {row['name'] for row in db.execute('PRAGMA table_info(profiles)')}:
                 db.execute('ALTER TABLE profiles ADD COLUMN curl TEXT')
+            if 'quality' not in {row['name'] for row in db.execute('PRAGMA table_info(profiles)')}:
+                db.execute('ALTER TABLE profiles ADD COLUMN quality TEXT')
 
     @contextmanager
     def db(self):
@@ -68,7 +71,7 @@ class Engine:
         if row is None:
             raise ValueError('Unknown profile')
         result = dict(row)
-        for key in ('calibration', 'limits', 'curl'):
+        for key in ('calibration', 'limits', 'curl', 'quality'):
             result[key] = json.loads(result[key]) if result[key] else None
         return result
 
@@ -102,7 +105,7 @@ class Engine:
 
     def curl_percent(self, pid, raw):
         endpoints = self.profile(pid)['curl']
-        return [angle(r, [a, b, 0, 100]) for r, (a,b) in zip(raw, endpoints)] if endpoints else None
+        return [angle(r, [pair[0], pair[1], 0, 100]) if pair else None for r,pair in zip(raw, endpoints)] if endpoints else None
 
     def relative_values(self, pid, raw, baseline):
         """Signed change since connection, using saved slopes without changing them."""
@@ -110,16 +113,30 @@ class Engine:
         calibration, endpoints = profile['calibration'], profile['curl']
         angles = [round((r-base)*(c[3]-c[2])/(c[1]-c[0]), 2) if c else None
                   for r,base,c in zip(raw,baseline,calibration)] if calibration else None
-        curl = [round(100*(r-base)/(b-a), 2) for r,base,(a,b) in zip(raw,baseline,endpoints)] if endpoints else None
+        curl = [round(100*(r-base)/(pair[1]-pair[0]), 2) if pair else None for r,base,pair in zip(raw,baseline,endpoints)] if endpoints else None
         return angles, curl
 
     def save_calibration(self, pid, open_poses, bent_poses):
         self.profile(pid)
-        endpoints, calibrated = [], []
+        endpoints, calibrated, quality = [], [], []
         for i in range(4):
-            r0, a0 = open_poses[i]
-            r1, a1 = bent_poses[i]
-            angle(r0, [r0, r1, 0, 100])
+            r0, a0 = open_poses[i][:2]
+            r1, a1 = bent_poses[i][:2]
+            noise = max(open_poses[i][2] if len(open_poses[i]) > 2 else 0,
+                        bent_poses[i][2] if len(bent_poses[i]) > 2 else 0)
+            span = abs(r1-r0)
+            required = max(MIN_ADC_SPAN, math.ceil(4*noise))
+            rail = min(r0,r1) <= 1 or max(r0,r1) >= 4094
+            usable = span >= required and not rail
+            reason = ('ADC at its limit; check this sensor connection' if rail else
+                      f'Change {span:g} ADC is too close to noise; need {required:g} ADC' if not usable else
+                      'Small signal; estimates have limited resolution' if span < 30 else 'Ready')
+            quality.append({'finger':FINGERS[i], 'open_raw':r0, 'curl_raw':r1,
+                            'span_adc':span, 'noise_adc':round(noise,2), 'required_span_adc':required,
+                            'usable':usable, 'reason':reason})
+            if not usable:
+                endpoints.append(None); calibrated.append(None)
+                continue
             endpoints.append([r0, r1])
             if a1 is None:
                 calibrated.append(None)
@@ -127,9 +144,13 @@ class Engine:
                 c = [r0, r1, a0, a1]
                 angle(r0, c)
                 calibrated.append(c)
+        if not any(endpoints):
+            detail='; '.join(f"{item['finger'].title()}: {item['reason']}" for item in quality)
+            raise ValueError('No reliable curl captured. Hold the poses still and check sensor wiring. '+detail)
         with self.db() as db:
-            db.execute('UPDATE profiles SET curl=?,calibration=? WHERE id=?',
-                       (json.dumps(endpoints), json.dumps(calibrated), pid))
+            db.execute('UPDATE profiles SET curl=?,calibration=?,quality=? WHERE id=?',
+                       (json.dumps(endpoints), json.dumps(calibrated), json.dumps(quality), pid))
+        return quality
 
     def save_session(self, pid, samples):
         self.profile(pid)

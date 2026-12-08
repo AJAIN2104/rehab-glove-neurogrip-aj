@@ -30,6 +30,7 @@ class Stream:
         self.command_sender = None
         self.calibration = None
         self.zero_baseline = None
+        self.zero_revision = 0
 
     def command(self, command):
         if self.command_sender:
@@ -59,28 +60,29 @@ class Stream:
             self.samples.append(sample)
             self.latest = sample
             self.error = None
-            if self.zero_baseline is None and not sample['armed'] and sample['fault'] in ('', 'physical_stop') and all(20 <= value <= 4075 for value in raw):
+            if self.zero_baseline is None and not sample['armed'] and sample['fault'] in ('', 'physical_stop', 'sensor_rail'):
                 self.zero_baseline = list(raw)
+                self.zero_revision += 1
 
     def zero_now(self):
         with self.lock:
             sample = self.latest
             if not sample or time.monotonic() - sample['t'] > 1:
                 raise ValueError('Connect the glove before zeroing sensors')
-            if self.calibration:
-                raise ValueError('Finish or cancel calibration before zeroing sensors')
-            if sample['armed'] or sample['fault'] not in ('', 'physical_stop') or any(not 20 <= value <= 4075 for value in sample['raw']):
-                raise ValueError('Stop assistance and resolve sensor faults before zeroing')
+            if sample['armed']:
+                raise ValueError('Stop assistance before setting a resting zero')
             self.zero_baseline = list(sample['raw'])
+            self.zero_revision += 1
             return list(self.zero_baseline)
 
-    def window(self, seconds):
+    def window(self, seconds, allow_sensor_fault=False):
         cutoff = time.monotonic() - seconds
         with self.lock:
             if not self.latest or time.monotonic() - self.latest['t'] > 1:
                 raise ValueError('Sensor data is stale or unavailable')
             rows = [dict(s) for s in self.samples if s['t'] >= cutoff]
-        if any(s['fault'] and s['fault'] != 'physical_stop' for s in rows):
+        allowed = ('','physical_stop','sensor_rail') if allow_sensor_fault else ('','physical_stop')
+        if any(s['fault'] not in allowed for s in rows):
             raise ValueError('Sensor/stop fault in measurement window')
         if any(s['armed'] for s in rows):
             raise ValueError('Disarm assistance before recording voluntary movement')
@@ -181,6 +183,8 @@ def create_app(db_path=None, stream=None):
             sample = dict(stream.latest) if stream.latest else None
             error = stream.error
             baseline = list(stream.zero_baseline) if stream.zero_baseline is not None else None
+            zero_revision = stream.zero_revision
+            open_pose = dict((stream.calibration or {}).get('open', {}))
         fresh = sample is not None and time.monotonic() - sample['t'] <= 1
         pid = request.args.get('profile_id', type=int)
         angles = engine.angles(pid, sample['raw']) if pid and fresh else None
@@ -191,12 +195,20 @@ def create_app(db_path=None, stream=None):
                        curl_percent=curl,
                        zeroed_raw=zeroed, startup_baseline_raw=baseline,
                        relative_angles_deg=relative_angles, relative_curl_percent=relative_curl,
+                       zero_revision=zero_revision,
+                       sensor_health=[{'finger':name, 'raw':sample['raw'][i], 'near_rail':sample['raw'][i]<20 or sample['raw'][i]>4075}
+                                      for i,name in enumerate(('index','middle','ring','pinky'))] if fresh else None,
+                       calibration_readings=[{'finger':name, 'raw':sample['raw'][i],
+                                              'open_raw':open_pose[i][0] if i in open_pose else None,
+                                              'change_adc':round(sample['raw'][i]-open_pose[i][0],2) if i in open_pose else None}
+                                             for i,name in enumerate(('index','middle','ring','pinky'))] if fresh else None,
                        zero_note='Change from the initial connected pose; raw readings and saved calibration are unchanged',
                        angle_note='Estimated whole-sensor bend; not separate MCP/PIP/DIP joint angles')
 
     @app.post('/api/zero')
     def zero():
-        return jsonify(status='zeroed', startup_baseline_raw=stream.zero_now())
+        baseline = stream.zero_now()
+        return jsonify(status='zeroed', startup_baseline_raw=baseline, zeroed_raw=[0]*4, zero_revision=stream.zero_revision)
 
     @app.route('/api/profiles', methods=['GET', 'POST'])
     def profiles():
@@ -261,15 +273,17 @@ def create_app(db_path=None, stream=None):
             stream.samples.clear()
         return jsonify(mode='calibration', message='Assistance stopped. Hold each measured pose steady for at least 1 second before capture.')
 
-    def stable_pose():
-        rows = stream.window(1.2)
+    def pose_measurement():
+        rows = stream.window(1.2, allow_sensor_fault=True)
         if len(rows) < 10 or rows[-1]['t'] - rows[0]['t'] < .8:
             raise ValueError('Hold pose for at least one second of fresh readings')
         import statistics
         values = [[s['raw'][i] for s in rows] for i in range(4)]
         if any(max(v) - min(v) > 100 for v in values):
             raise ValueError('Pose unstable; hold still and capture again')
-        return [round(statistics.median(v)) for v in values]
+        median = [statistics.median(v) for v in values]
+        noise = [1.4826*statistics.median(abs(value-m) for value in v) for v,m in zip(values,median)]
+        return [round(m) for m in median], noise
 
     @app.get('/api/calibration/status')
     def calibration_status():
@@ -287,9 +301,12 @@ def create_app(db_path=None, stream=None):
         state = stream.calibration
         if not state:
             raise ValueError('Start calibration first')
-        raw = stable_pose()
-        state['open'] = {i: [raw[i], 0] for i in range(4)}
+        raw, noise = pose_measurement()
+        state['open'] = {i: [raw[i], 0, noise[i]] for i in range(4)}
         state['bent'] = {}  # A changed baseline invalidates previous curl captures.
+        with stream.lock:
+            stream.zero_baseline = list(raw)
+            stream.zero_revision += 1
         return jsonify(status='baseline_captured', baseline_raw=raw,
                        next='Curl comfortably and hold still; capture curl next. Baseline is relative 0 degrees.')
 
@@ -304,8 +321,8 @@ def create_app(db_path=None, stream=None):
         for value in degrees:
             if value is not None and not 0 < finite(value) <= 180:
                 raise ValueError('Measured curl angles must be >0 and <=180')
-        raw = stable_pose()
-        state['bent'] = {i: [raw[i], degrees[i]] for i in range(4)}
+        raw, noise = pose_measurement()
+        state['bent'] = {i: [raw[i], degrees[i], noise[i]] for i in range(4)}
         return jsonify(status='curl_captured', curl_raw=raw,
                        units='Percent curl for unmeasured fingers; degrees only for measured fingers')
 
@@ -321,14 +338,16 @@ def create_app(db_path=None, stream=None):
         degrees = finite(data['angle_deg'])
         if not 0 <= degrees <= 180:
             raise ValueError('angle_deg must be 0–180, measured externally')
-        rows = stream.window(1.2)
+        rows = stream.window(1.2, allow_sensor_fault=True)
         if len(rows) < 10 or rows[-1]['t'] - rows[0]['t'] < .8:
             raise ValueError('Wait for at least one second of fresh readings')
         values = [s['raw'][finger] for s in rows]
         if max(values) - min(values) > 100:
             raise ValueError('Pose unstable; hold still and capture again')
         import statistics
-        state[pose][finger] = [round(statistics.median(values)), degrees]
+        median = statistics.median(values)
+        noise = 1.4826*statistics.median(abs(value-median) for value in values)
+        state[pose][finger] = [round(median), degrees, noise]
         return jsonify(finger=finger, pose=pose, capture=state[pose][finger])
 
     @app.post('/api/calibration/finish')
@@ -336,10 +355,10 @@ def create_app(db_path=None, stream=None):
         state = stream.calibration
         if state is None or len(state['open']) != 4 or len(state['bent']) != 4:
             raise ValueError('Capture open and bent poses for all four fingers')
-        engine.save_calibration(state['profile_id'], state['open'], state['bent'])
+        quality = engine.save_calibration(state['profile_id'], state['open'], state['bent'])
         profile = engine.profile(state['profile_id'])
         stream.calibration = None
-        return jsonify(status='saved', calibration=profile['calibration'], curl=profile['curl'])
+        return jsonify(status='saved', calibration=profile['calibration'], curl=profile['curl'], quality=quality)
 
     @app.post('/api/calibration/cancel')
     def calibration_cancel():
