@@ -1,0 +1,164 @@
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / '.deps')]
+from app import Stream, create_app
+from engine import Engine, angle
+
+
+class BackendTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.stream = Stream()
+        self.commands = []
+        self.stream.command_sender = self.commands.append
+        self.app = create_app(Path(self.temp.name)/'test.sqlite3', self.stream)
+        self.client = self.app.test_client()
+        self.engine = self.app.extensions['glove_engine']
+        self.pid = self.engine.create('Test user')
+        self.tick = 0
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def fill(self, raw=1000, armed=False, fault='', duration=1.1):
+        self.stream.samples.clear()
+        end = time.monotonic()
+        for n in range(int(duration*20)+1):
+            self.tick += 50
+            with patch('app.time.monotonic', return_value=end-duration+n*.05):
+                self.stream.accept({'type':'sample', 'boot':1, 'ms':self.tick,
+                                    'raw':[raw]*4, 'armed':armed, 'fault':fault})
+
+    def start(self):
+        response = self.client.post(f'/api/profiles/{self.pid}/calibration/start')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.commands[-1], 'STOP')
+
+    def calibrate(self, measured=None):
+        self.start()
+        self.fill(2000)
+        self.assertEqual(self.client.post('/api/calibration/baseline').status_code, 200)
+        self.fill(1000)  # Reversed divider direction is supported.
+        self.assertEqual(self.client.post('/api/calibration/curl', json={} if measured is None else {'angles_deg':measured}).status_code, 200)
+        response = self.client.post('/api/calibration/finish')
+        self.assertEqual(response.status_code, 200)
+
+    def test_angle_directions_clamping(self):
+        self.assertEqual(angle(1500, [1000,2000,0,80]),40)
+        self.assertEqual(angle(1500, [2000,1000,0,80]),40)
+        self.assertEqual(angle(3000, [1000,2000,0,80]),80)
+        with self.assertRaises(ValueError): angle(1000,[1000,1020,0,80])
+
+    def test_baseline_percent_without_invented_degrees(self):
+        self.calibrate()
+        self.fill(1500)
+        live=self.client.get(f'/api/live?profile_id={self.pid}').json
+        self.assertEqual(live['angles_deg'],[None]*4)
+        self.assertEqual(live['curl_percent'],[50]*4)
+
+    def test_measured_curl_degrees(self):
+        self.calibrate([80,90,70,60])
+        self.fill(1500)
+        self.assertEqual(self.client.get(f'/api/live?profile_id={self.pid}').json['angles_deg'],[40,45,35,30])
+
+    def test_weak_calibration_rejected(self):
+        self.start(); self.fill()
+        self.client.post('/api/calibration/baseline')
+        self.fill(1020)
+        self.client.post('/api/calibration/curl',json={})
+        self.assertEqual(self.client.post('/api/calibration/finish').status_code,400)
+        self.assertIsNone(self.engine.profile(self.pid)['curl'])
+
+    def test_unstable_pose_rejected(self):
+        self.start(); self.fill()
+        self.stream.samples[5]['raw'][0]=1400
+        self.assertEqual(self.client.post('/api/calibration/baseline').status_code,400)
+
+    def test_assistance_rejected_during_calibration(self):
+        self.start()
+        self.assertEqual(self.client.post('/api/assist',json={'command':'ARM'}).status_code,400)
+        self.fill(armed=True)
+        self.assertEqual(self.client.post('/api/calibration/baseline').status_code,400)
+
+    def test_no_training_while_calibrating(self):
+        self.start(); self.fill(duration=6)
+        self.assertEqual(self.client.post(f'/api/profiles/{self.pid}/sessions',json={}).status_code,400)
+
+    def test_device_transport_failure_is_json(self):
+        def fail(command):
+            raise OSError('offline')
+        self.stream.command_sender = fail
+        result=self.client.post('/api/stop')
+        self.assertEqual(result.status_code,503)
+        self.assertIn('error',result.json)
+
+    def test_stale_data_rejected(self):
+        self.fill()
+        with patch('app.time.monotonic',return_value=time.monotonic()+2):
+            self.assertFalse(self.client.get('/api/live').json['connected'])
+            with self.assertRaises(ValueError): self.stream.window(10)
+
+    def test_duplicate_frames_do_not_refresh(self):
+        frame={'type':'sample','boot':1,'ms':100,'raw':[1000]*4}
+        self.stream.accept(frame)
+        first=self.stream.latest['t']
+        self.stream.accept(frame)
+        self.assertEqual(len(self.stream.samples),1)
+        self.assertEqual(self.stream.latest['t'],first)
+
+    def test_restart_clears_window(self):
+        self.fill()
+        self.stream.accept({'type':'sample','boot':2,'ms':1,'raw':[1000]*4})
+        self.assertEqual(len(self.stream.samples),1)
+
+    def test_faults_and_serial_gaps_rejected(self):
+        self.fill(fault='sensor_rail')
+        with self.assertRaises(ValueError): self.stream.window(10)
+        self.fill(duration=6)
+        self.stream.samples[30]['t']-=2
+        with self.assertRaises(ValueError): self.stream.window(10)
+
+    def test_physical_stop_does_not_prevent_passive_calibration(self):
+        self.start(); self.fill(fault='physical_stop')
+        self.assertEqual(self.client.post('/api/calibration/baseline').status_code,200)
+
+    def test_suggestions_require_limits_and_measured_angles(self):
+        self.fill(duration=6)
+        result=self.client.post(f'/api/profiles/{self.pid}/suggestions',json={})
+        self.assertEqual(result.json['status'],'needs_configuration')
+
+    def test_suggestions_capped_by_approved_limit(self):
+        self.engine.configure(self.pid,[[1000,2000,0,80]]*4,[30]*4)
+        rows=[{'t':i*.05,'raw':[1000+i*8]*4} for i in range(121)]
+        result=self.engine.suggestions(self.pid,rows)
+        self.assertTrue(all(f['candidate_target_deg']<=30 for f in result['fingers']))
+
+    def test_identity_training_and_unknown_rejection(self):
+        other=self.engine.create('Other user')
+        def rows(base):
+            return [{'t':n*.05,'raw':[base+(n%10)*10]*4} for n in range(121)]
+        for base,pid in [(1000,self.pid),(2500,other)]:
+            for offset in (0,5,10): self.engine.save_session(pid,rows(base+offset))
+        self.assertEqual(self.engine.identify(rows(1004))['match'],self.pid)
+        self.assertIsNone(self.engine.identify(rows(1750))['match'])
+
+    def test_short_training_rejected(self):
+        with self.assertRaises(ValueError): self.engine.save_session(self.pid,[{'t':0,'raw':[1000]*4}])
+
+    def test_export_has_raw_samples(self):
+        self.fill(duration=6)
+        response=self.client.post(f'/api/profiles/{self.pid}/sessions',json={'seconds':10})
+        self.assertEqual(response.status_code,201)
+        export=self.client.get(f'/api/profiles/{self.pid}/export').json
+        self.assertIn('raw',export['sessions'][0]['samples'][0])
+
+
+if __name__ == '__main__':
+    unittest.main()
