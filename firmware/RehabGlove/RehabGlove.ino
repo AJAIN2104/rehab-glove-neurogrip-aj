@@ -2,6 +2,8 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <esp_system.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
 #include "config.h"
 
 // Original ESP32 DevKit pin mapping (not ESP32-C3/S3).
@@ -18,6 +20,11 @@ enum Phase { REST, HOLD, COOL };
 Phase phase[4] = {REST, REST, REST, REST};
 uint32_t changed[4] = {}, lastSample = 0, heartbeat = 0, bootId;
 String serialCommand;
+const char *FIRMWARE_VERSION = "0.2.0-ota";
+bool otaBusy = false, otaSuccess = false, otaAuthorized = false;
+size_t otaExpected = 0, otaReceived = 0;
+uint32_t rebootAt = 0;
+String otaError;
 
 bool sensorFault() {
   if (!initialized) return true;
@@ -43,7 +50,7 @@ void stopAssistance() {
 bool command(const String &cmd) {
   if (cmd == "STOP") { stopAssistance(); return true; }
   if (cmd == "HEARTBEAT") { if (!armed) return false; heartbeat=millis(); return true; }
-  if (cmd != "ARM" || !ALLOW_ASSISTANCE || fault().length()) return false;
+  if (cmd != "ARM" || !ALLOW_ASSISTANCE || fault().length() || otaBusy || rebootAt) return false;
   if (armed) return false; // ARM is not a heartbeat or a way to restart a hold timer.
   for (int i=0; i<4; i++)
     if (REST_ANGLE[i] < 0 || REST_ANGLE[i] > 180 || BEND_ANGLE[i] < 0 ||
@@ -76,6 +83,51 @@ bool authorized() {
   return false;
 }
 
+bool hexDigest(const String &value) {
+  if (value.length() != 32) return false;
+  for (size_t i=0; i<value.length(); i++) if (!isxdigit((unsigned char)value[i])) return false;
+  return true;
+}
+
+void receiveFirmware() {
+  HTTPUpload &upload = server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    otaAuthorized = server.header("X-Glove-Key") == DEVICE_KEY;
+    otaSuccess = false; otaError = ""; otaReceived = 0; otaExpected = 0;
+    if (!otaAuthorized) return;
+    stopAssistance();
+    otaBusy = true;
+    String sizeHeader = server.header("X-Firmware-Size");
+    bool digits = sizeHeader.length() > 0 && sizeHeader.length() < 9;
+    for (size_t i=0; i<sizeHeader.length(); i++) if (!isDigit(sizeHeader[i])) digits = false;
+    String md5 = server.header("X-Firmware-MD5");
+    const esp_partition_t *partition = esp_ota_get_next_update_partition(nullptr);
+    otaExpected = digits ? strtoul(sizeHeader.c_str(), nullptr, 10) : 0;
+    if (!partition || otaExpected < 256 || otaExpected > partition->size || !hexDigest(md5)) {
+      otaError = "Invalid size, digest, or missing OTA partition";
+      return;
+    }
+    if (!Update.begin(otaExpected, U_FLASH) || !Update.setMD5(md5.c_str())) {
+      otaError = "Could not begin firmware update";
+      Update.abort();
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE && otaAuthorized && otaError.isEmpty()) {
+    if (otaReceived + upload.currentSize > otaExpected || Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      otaError = "Firmware write failed";
+      Update.abort();
+    } else otaReceived += upload.currentSize;
+  } else if (upload.status == UPLOAD_FILE_END && otaAuthorized) {
+    if (otaError.isEmpty() && otaReceived == otaExpected && Update.end(false)) otaSuccess = true;
+    else {
+      if (otaError.isEmpty()) otaError = "Incomplete image or firmware validation failed";
+      Update.abort();
+    }
+    otaBusy = false;
+  } else if (upload.status == UPLOAD_FILE_ABORTED && otaAuthorized) {
+    Update.abort(); otaBusy = false; otaSuccess = false; otaError = "Upload interrupted";
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(STOP_PIN, INPUT_PULLUP);
@@ -86,8 +138,8 @@ void setup() {
   WiFi.setSleep(false);
   WiFi.softAP(AP_SSID, AP_PASSWORD);
   WiFi.begin(STA_SSID, STA_PASSWORD); // Nonblocking; AP works without router.
-  const char *headers[] = {"X-Glove-Key"};
-  server.collectHeaders(headers, 1);
+  const char *headers[] = {"X-Glove-Key", "X-Firmware-Size", "X-Firmware-MD5"};
+  server.collectHeaders(headers, 3);
   server.on("/api/data", HTTP_GET, []() {
     if (authorized()) { server.sendHeader("Cache-Control","no-store"); server.send(200,"application/json",telemetry()); }
   });
@@ -97,12 +149,33 @@ void setup() {
     bool ok=command(cmd);
     server.send(ok ? 200 : 409,"application/json",ok ? "{\"ok\":true}" : "{\"error\":\"command rejected\"}");
   });
+  server.on("/api/firmware", HTTP_GET, []() {
+    if (!authorized()) return;
+    const esp_partition_t *partition = esp_ota_get_next_update_partition(nullptr);
+    server.send(200, "application/json", String("{\"ota\":true,\"version\":\"") + FIRMWARE_VERSION +
+      "\",\"chip_id\":0,\"sketch_md5\":\"" + ESP.getSketchMD5() + "\",\"max_size\":" + String(partition ? partition->size : 0) + "}");
+  });
+  server.on("/api/firmware", HTTP_POST, []() {
+    if (!authorized()) return;
+    otaBusy = false;
+    server.sendHeader("Connection", "close");
+    bool accepted = otaAuthorized && otaSuccess;
+    otaAuthorized = false; otaSuccess = false;
+    if (accepted) {
+      server.send(200, "application/json", "{\"ok\":true,\"rebooting\":true}");
+      rebootAt = millis() + 300;
+    } else {
+      if (otaError.isEmpty()) otaError = "No valid firmware received";
+      server.send(400, "application/json", String("{\"error\":\"") + otaError + "\"}");
+    }
+  }, receiveFirmware);
   server.begin();
   Serial.println("# AP: " + WiFi.softAPIP().toString());
 }
 
 void loop() {
   uint32_t now=millis();
+  if (rebootAt && (int32_t)(now-rebootAt) >= 0) ESP.restart();
   if (armed && (now-heartbeat > LEASE_MS || fault().length())) stopAssistance();
   server.handleClient();
   while (Serial.available()) {

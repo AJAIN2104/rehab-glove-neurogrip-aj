@@ -54,7 +54,7 @@ class Stream:
                 self.samples.clear()
                 self.zero_baseline = None
             self.boot, self.previous_ms = boot, ms
-            sample = {'t': time.monotonic(), 'device_ms': ms, 'raw': raw,
+            sample = {'t': time.monotonic(), 'device_ms': ms, 'boot': boot, 'raw': raw,
                       'armed': bool(packet.get('armed')), 'fault': packet.get('fault', '')}
             self.samples.append(sample)
             self.latest = sample

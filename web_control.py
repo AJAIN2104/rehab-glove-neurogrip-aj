@@ -36,6 +36,14 @@ def register_web(service):
         origin=request.headers.get('Origin')
         if origin and origin!=request.host_url.rstrip('/'):
             return jsonify(error='Use the dashboard opened by this computer.'),403
+        if service.ota_updating and request.method not in ('GET','HEAD','OPTIONS') and request.path not in ('/api/stop','/api/firmware/update'):
+            return jsonify(error='Wait for the firmware upload to finish'),409
+        if request.path=='/api/firmware/update':
+            from firmware_update import MAX_IMAGE
+            request.max_content_length=MAX_IMAGE+65536
+
+    @app.errorhandler(413)
+    def too_large(error): return jsonify(error='Upload is too large; the application .bin must be at most 2 MB'),413
 
     @app.after_request
     def local_headers(response):
@@ -112,8 +120,56 @@ def register_web(service):
 
     @app.post('/api/server/shutdown')
     def shutdown():
-        threading.Timer(.3,service.shutdown_requested.set).start()
-        return jsonify(status='closing')
+        if not connection_lock.acquire(blocking=False): return jsonify(error='Wait for the connection or firmware update to finish'),409
+        try:
+            service.shutdown_requested.set()
+            return jsonify(status='closing')
+        finally: connection_lock.release()
 
     @app.get('/api/server/status')
     def server_status(): return jsonify(application='rehab-glove',mode=service.mode)
+
+    def ota_connection():
+        if service.shutdown_requested.is_set(): raise ValueError('The application is closing; reopen it before updating firmware')
+        if service.mode!='Wi-Fi': raise ValueError('Connect to the physical glove over Wi-Fi to use OTA; USB and Demo cannot update firmware')
+        if service.stream.calibration: raise ValueError('Finish or cancel calibration before updating firmware')
+        return settings()
+
+    @app.get('/api/firmware/status')
+    def ota_status():
+        from firmware_update import firmware_info
+        current=ota_connection()
+        return jsonify(firmware_info(current['address'],current['key']))
+
+    @app.post('/api/firmware/update')
+    def ota_update():
+        from firmware_update import validate_image,firmware_info,device_request,send_image,MAX_IMAGE
+        current=ota_connection()
+        if not connection_lock.acquire(blocking=False): return jsonify(error='Connection or update is already in progress'),409
+        paused=False
+        service.ota_updating=True
+        try:
+            uploaded=request.files.get('firmware')
+            if not uploaded or not uploaded.filename.lower().endswith('.bin'):
+                raise ValueError('Choose an exported application .bin file')
+            image=uploaded.read(MAX_IMAGE+1)
+            metadata=validate_image(image)
+            info=firmware_info(current['address'],current['key'])
+            if metadata['size']>info['max_size']: raise ValueError('Firmware image is larger than the glove OTA partition')
+            service.stream.command('STOP')
+            data=device_request(current['address'],current['key'],'/api/data')
+            if data.get('armed',True): raise ValueError('The glove has not confirmed assistance stopped; update cancelled')
+            service.stop_event.set()
+            paused=True
+            if service.worker:
+                service.worker.join(timeout=2)
+                if service.worker.is_alive(): raise ValueError('Sensor polling could not be paused; update cancelled')
+            send_image(current['address'],current['key'],image,metadata)
+            return jsonify(status='accepted',message='Firmware accepted by the glove. It is rebooting; sensor readings will reconnect. Check firmware status after reconnection.',
+                           previous_version=info.get('version'),previous_boot=data.get('boot'),md5=metadata['md5'],size=metadata['size'])
+        finally:
+            try:
+                if paused: service.connect('Wi-Fi',current['address'],current['key'])
+            finally:
+                service.ota_updating=False
+                connection_lock.release()

@@ -10,6 +10,7 @@
     <a href="#calibration" class="nav-item" data-page="calibration"><span aria-hidden="true">◎</span> Calibration</a>
     <a href="#sessions" class="nav-item" data-page="sessions"><span aria-hidden="true">≋</span> Movement sessions</a>
     <a href="#profiles" class="nav-item" data-page="profiles"><span aria-hidden="true">♙</span> User profiles</a>
+    <a href="#firmware" class="nav-item" data-page="firmware"><span aria-hidden="true">◈</span> Firmware update</a>
   </nav>
   <div class="sidebar-bottom"><div class="local-note"><span class="privacy-icon" aria-hidden="true">⌂</span><div>Made for your glove<small>Data stays on this computer.</small></div></div><button class="text-button" id="settings-open">Connection settings</button><button class="text-button subdued" id="shutdown-open">Close application</button></div>
 </aside>
@@ -43,6 +44,11 @@
   <section class="page" id="page-profiles" hidden>
     <div class="section-heading"><div><span class="eyebrow">YOUR PERSONAL SETTINGS</span><h2>A separate baseline for every user</h2></div><button class="button primary" id="profile-create">Create user</button></div>
     <div class="profile-layout"><article class="panel"><h3>Saved users</h3><div id="profile-list" class="profile-list"></div></article><article class="panel"><span class="eyebrow">PRACTICE LIMITS</span><h3>Clinician-approved maximum angles</h3><p>These limits bound practice candidates. They do not set servo travel or pulling force.</p><form id="limits-form"><div class="angle-fields" id="limit-fields"></div><button class="button primary" type="submit">Save approved limits</button></form><p class="fine-print">There are no default treatment limits. Measured angle calibration is needed before practice candidates are available.</p></article></div>
+  </section>
+  <section class="page" id="page-firmware" hidden>
+    <div class="section-heading"><div><span class="eyebrow">WIRELESS FIRMWARE UPDATES</span><h2>Keep your glove up to date</h2></div><button class="button" id="firmware-check">Check firmware</button></div>
+    <div class="profile-layout"><article class="panel"><h3>Glove firmware</h3><p id="firmware-status" role="status">Connect over Wi-Fi and check whether your glove supports OTA.</p><p class="fine-print">First time? Upload the OTA-enabled RehabGlove sketch once through USB using an OTA-capable partition scheme. Later updates can use this menu.</p><hr><h3>Prepare an update</h3><p>In Arduino IDE, use Sketch → Export Compiled Binary. Choose the application .bin for ESP32 Dev Module, built with your glove’s Wi-Fi settings and device key.</p><p class="fine-print">Do not select a bootloader, partitions or merged-flash binary. Keep OTA support in future firmware so wireless updates remain available.</p></article>
+    <article class="panel"><span class="eyebrow">APPLICATION IMAGE</span><h3>Upload over Wi-Fi</h3><form id="firmware-form"><label for="firmware-file">Firmware .bin file</label><input type="file" id="firmware-file" accept=".bin" required><label class="check-label"><input type="checkbox" id="firmware-ready" required> The glove is off the hand and has stable power.</label><p>Assistance is stopped and sensor polling pauses during upload. Keep the glove powered and connected until it reboots.</p><button class="button primary" id="firmware-upload" type="submit">Update glove firmware</button></form><progress id="firmware-progress" max="100" hidden></progress><p class="results" id="firmware-result" role="status"></p><p class="fine-print">Local trusted Wi-Fi only. Updates use the glove’s device key and verify transfer integrity; unsigned firmware is not publisher-verified.</p></article></div>
   </section>
   <footer>Rehab Glove <span>Local workspace · Four fingers · One comfortable movement at a time</span><button class="text-button" id="shutdown-footer">Close application</button></footer>
 </main>

@@ -61,6 +61,7 @@ class DesktopService:
         self.shutdown_requested=threading.Event()
         self.worker=None
         self.mode=None
+        self.ota_updating=False
         self.demo_pose='move'
         from web_control import register_web
         register_web(self)

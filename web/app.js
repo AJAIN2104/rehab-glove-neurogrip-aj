@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const names = ['Index', 'Middle', 'Ring', 'Pinky'];
-const state = {profile:null, profiles:[], current:null, mode:null, connected:false, calibration:false, recording:false, recordId:0, noticeTimer:null, stopped:false};
+const state = {profile:null, profiles:[], current:null, mode:null, connected:false, calibration:false, recording:false, updating:false, recordId:0, noticeTimer:null, stopped:false};
 const targetCurl = [0,0,0,0], drawnCurl = [0,0,0,0];
 
 async function api(path, data, method) {
@@ -29,13 +29,13 @@ function notify(message, error=false) {
 function safe(action) { return async event => { try { await action(event); } catch(error) { notify(error.message, true); } }; }
 function requireProfile() { if (!state.profile) throw new Error('Create or choose a user first.'); return state.profile; }
 function requireLive() { if (!state.connected) throw new Error('Connect your glove first, or try Demo.'); }
-function requireIdle() { if(state.recording || state.calibration) throw new Error('Finish or cancel the current recording or calibration first.'); }
-function syncLocks() { $('profile-select').disabled = state.calibration || state.recording; }
+function requireIdle() { if(state.recording || state.calibration || state.updating) throw new Error('Finish the current recording, calibration or firmware update first.'); }
+function syncLocks() { $('profile-select').disabled = state.calibration || state.recording || state.updating; }
 function navigate() {
-  const page = ['dashboard','calibration','sessions','profiles'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
+  const page = ['dashboard','calibration','sessions','profiles','firmware'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
   for(const item of document.querySelectorAll('.page')) item.hidden = item.id !== 'page-' + page;
   for(const item of document.querySelectorAll('[data-page]')) { item.classList.toggle('active', item.dataset.page === page); if(item.dataset.page===page) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current'); }
-  $('page-title').textContent = {dashboard:'A little movement. A step forward.', calibration:'A baseline that belongs to you.',sessions:'Make room for a little progress.',profiles:'Every hand has its own story.'}[page];
+  $('page-title').textContent = {dashboard:'A little movement. A step forward.', calibration:'A baseline that belongs to you.',sessions:'Make room for a little progress.',profiles:'Every hand has its own story.',firmware:'A fresh start for your glove.'}[page];
 }
 window.addEventListener('hashchange',navigate);
 function buildCards() {
@@ -263,9 +263,50 @@ document.querySelectorAll('[data-record]').forEach(button=>button.addEventListen
 $('record-cancel').addEventListener('click',cancelRecord);
 $('limits-form').addEventListener('submit',safe(async event=>{event.preventDefault();const pid=requireProfile();const values=names.map((_,i)=>$(`limit-${i}`).value.trim());if(values.some(v=>v===''))throw new Error('Enter all four approved limits.');await api('profiles/'+pid,{limits:values.map(Number)},'PATCH');await selectProfile(pid);notify('Approved practice limits saved.');}));
 $('export').addEventListener('click',safe(async()=>{const pid=requireProfile(),data=await api(`profiles/${pid}/export`),blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`glove-user-${pid}-recordings.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}));
+async function checkFirmware() {
+  requireIdle();
+  const info=await api('firmware/status');
+  $('firmware-status').textContent=`Version ${info.version || 'unknown'} · OTA available · Maximum application size ${(info.max_size/1024).toFixed(0)} KB`;
+}
+$('firmware-check').addEventListener('click',safe(checkFirmware));
+$('firmware-form').addEventListener('submit',safe(async event=>{
+  event.preventDefault();requireIdle();requireLive();
+  if(state.mode!=='Wi-Fi') throw new Error('Connect over Wi-Fi to update firmware. USB and Demo do not support OTA.');
+  const file=$('firmware-file').files[0];
+  if(!file || !file.name.toLowerCase().endsWith('.bin') || file.size<256 || file.size>2*1024*1024) throw new Error('Choose an ESP32 application .bin smaller than 2 MB.');
+  if(!$('firmware-ready').checked) throw new Error('Confirm the glove is off the hand and has stable power.');
+  state.updating=true;syncLocks();$('firmware-upload').disabled=true;$('firmware-check').disabled=true;
+  $('firmware-progress').hidden=false;$('firmware-progress').removeAttribute('value');
+  $('firmware-result').textContent='Checking and uploading firmware. Keep Wi-Fi and power connected…';
+  try {
+    const body=new FormData();body.append('firmware',file);
+    const response=await fetch('/api/firmware/update',{method:'POST',body,signal:AbortSignal.timeout(120000)});
+    const result=await response.json().catch(()=>({error:'The update result was not confirmed. Check firmware status before retrying.'}));
+    if(!response.ok) throw new Error(result.error || 'Firmware update failed.');
+    $('firmware-result').textContent=result.message;
+    $('firmware-progress').value=100;
+    notify('Firmware accepted. Wait for the glove to reconnect, then check its firmware version.');
+    let verified=false;
+    for(let attempt=0;attempt<40;attempt++) {
+      await wait(500);
+      try {
+        const live=await api('live');
+        if(live.connected && live.sample.boot!==result.previous_boot) {
+          const info=await api('firmware/status');
+          if(info.sketch_md5 && info.sketch_md5!==result.md5) throw new Error('The glove rebooted, but its firmware checksum differs. Check the selected image before trying again.');
+          $('firmware-status').textContent=`Version ${info.version || 'unknown'} · OTA available`;
+          $('firmware-result').textContent=info.sketch_md5?'Update verified. The glove rebooted and its firmware checksum matches the uploaded image.':'The glove rebooted and OTA is responding. This firmware does not report a checksum for verification.';
+          verified=true;break;
+        }
+      } catch(error) {if(error.message.includes('checksum differs'))throw error;}
+    }
+    if(!verified)$('firmware-result').textContent='Firmware was accepted, but reconnection was not confirmed yet. Check power, Wi-Fi and firmware status before retrying.';
+  } catch(error) { $('firmware-result').textContent=error.message;throw error; }
+  finally {state.updating=false;syncLocks();$('firmware-upload').disabled=false;$('firmware-check').disabled=false;$('firmware-progress').hidden=true;}
+}));
 $('shutdown-open').addEventListener('click',()=>$('shutdown-dialog').showModal());
 $('shutdown-footer').addEventListener('click',()=>$('shutdown-dialog').showModal());
-$('shutdown-confirm').addEventListener('click',safe(async()=>{if(state.recording)cancelRecord();await api('server/shutdown',{});state.stopped=true;state.connected=false;targetCurl.fill(0);$('status-dot').classList.remove('connected');$('shutdown-dialog').close();notify('Glove application closed. You can close this tab.');$('connection-title').textContent='Application closed';$('connection-subtitle').textContent='Open Rehab Glove from your Desktop to start again.';}));
+$('shutdown-confirm').addEventListener('click',safe(async()=>{if(state.updating)throw new Error('Wait for the firmware update to finish before closing the application.');if(state.recording)cancelRecord();await api('server/shutdown',{});state.stopped=true;state.connected=false;targetCurl.fill(0);$('status-dot').classList.remove('connected');$('shutdown-dialog').close();notify('Glove application closed. You can close this tab.');$('connection-title').textContent='Application closed';$('connection-subtitle').textContent='Open Rehab Glove from your Desktop to start again.';}));
 async function init() {
   buildCards();navigate();drawHand();
   try {

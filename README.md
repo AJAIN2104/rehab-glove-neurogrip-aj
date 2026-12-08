@@ -20,6 +20,21 @@ On each new connection or ESP32 reboot, the first valid, unassisted reading sets
 
 **Zero sensors** sets the current pose to zero again without restarting. It is blocked during calibration, active assistance, stale data or sensor faults. Raw ADC data, stored calibration, training samples, practice calculations and servo thresholds are preserved. The raw ADC reading remains available in the live API and as a tooltip on the sensor change value. No firmware re-upload is needed for this display feature.
 
+### Wireless firmware updates (OTA)
+
+**One-time enablement:** upload the updated `firmware/RehabGlove/RehabGlove.ino` through USB using Arduino IDE and your existing local `config.h`. Select ESP32 Dev Module and an OTA-capable partition scheme, such as the default; do not choose No OTA / Huge APP. This first USB upload is required because older glove firmware has no update endpoint. The firmware uses the existing `DEVICE_KEY`, so there is no extra OTA password or Bonjour/mDNS setup.
+
+**Later updates:**
+
+1. Build this sketch with the same board, partition scheme, glove network settings and device key. In Arduino IDE choose **Sketch → Export Compiled Binary**.
+2. Open the glove website, connect over **Wi-Fi**, then open **Firmware update**. OTA works through either the glove AP or its router/STA address; USB and Demo modes cannot upload firmware.
+3. **Check firmware** shows whether OTA is available, the current version and maximum image size.
+4. Choose the **application `.bin`**, typically `RehabGlove.ino.bin`. Do not choose a bootloader, partitions or merged-flash image. Keep OTA support in future firmware or the next update will require USB again.
+5. With the glove off the hand and on stable power, confirm the checkbox and click **Update glove firmware**. Assistance is stopped, polling pauses, and the device verifies upload size and MD5 integrity before activating the new application.
+6. Wait for reboot and automatic reconnection. The website compares the new boot ID and firmware checksum with the uploaded image when the firmware reports it. If reconnection is not confirmed, check power/network and **Check firmware** before retrying. Assistance stays disarmed and startup zero is captured again.
+
+This is authenticated HTTP web OTA, based on [Espressif's web update workflow](https://docs.espressif.com/projects/arduino-esp32/en/latest/ota_web_update.html), not Arduino IDE network-port OTA. Use a trusted local Wi-Fi network: the shared key travels over HTTP, and the image is not publisher-signed. Integrity checks detect transfer corruption; they do not establish who authored an image. Firmware binaries may contain your Wi-Fi credentials and are excluded from Git. Interrupted/invalid transfers are rejected; actual power-loss recovery and OTA hardware operation still need testing on your board. USB remains the recovery method if the new application no longer starts or connects.
+
 ## Alternative terminal launcher
 
 After uploading the firmware once, double-click **Start Glove.cmd**. Python 3.10+ must be installed and available on PATH. On the first launch, keep your computer connected to the internet while it installs missing dependencies into a local virtual environment. Once the connection menu appears, join **RehabGlove** Wi-Fi. On later launches, simply join RehabGlove Wi-Fi and double-click the launcher.
@@ -188,4 +203,4 @@ python -m unittest discover -s tests -v
 
 Tests cover reversed dividers, measured and unmeasured baseline calibration, weak/unstable capture rejection, assistance interlocks, stale/duplicate/rebooted/gapped telemetry, session export, experimental matching and bounded practice candidates. Synthetic tests do not establish medical accuracy or real-user identification performance. Hardware validation still requires your actual glove.
 
-Development verification: 43 backend, launcher, connection and website tests passed, including startup zero for different ADC baselines, signed calibrated offsets, reboot resets, manual zero and fault/calibration interlocks. Browser checks covered a new user, straight/curl calibration, animated readings, a 10-second recording, reconnect and shutdown using an isolated synthetic-data workspace. The dashboard's desktop layout was visually checked and browser error logs were clear. Firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (937,303 bytes flash, 48,108 bytes globals). No firmware was uploaded and no physical glove or live AP/STA connection was tested.
+Development verification: 54 backend, launcher, connection, website and OTA tests passed, including startup zero, calibration interlocks, bad image rejection, multipart size handling, assistance-stop verification, failed-transfer reconnection and blocking shutdown/arming during uploads. OTA transport tests use mocked devices; no real firmware upload was performed. Browser checks covered the OTA menu and its Demo-mode restriction, plus earlier calibration, recording and reconnect workflows. The final OTA firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (947,031 bytes flash, 48,548 bytes globals), and its exported binary passed the application's image-header validator. Physical OTA, power-loss recovery and glove connectivity remain untested.
