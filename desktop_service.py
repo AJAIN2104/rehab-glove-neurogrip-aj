@@ -65,6 +65,8 @@ class DesktopService:
         self.demo_pose='move'
         from web_control import register_web
         register_web(self)
+        from servo_control import register_servos
+        register_servos(self)
         self.server=make_server('127.0.0.1',port,self.app,threaded=True)
         self.url=f'http://127.0.0.1:{self.server.server_port}'
         threading.Thread(target=self.server.serve_forever,daemon=True).start()

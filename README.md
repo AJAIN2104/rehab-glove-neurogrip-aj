@@ -187,6 +187,8 @@ Suggestions require measured angle calibration on all four fingers and clinician
 
 ## 6. Assistance behavior and limits
 
+The **Servo assistance** menu adds per-finger zero positions and calibrated curl following for SG90 servos. See [Servo setup](SERVO_SETUP.md) for the new firmware and bench procedure. The threshold mode below remains separately available.
+
 The original mapping and **4-second hold / 2-second cooldown** are retained as nonblocking, independent per-finger state machines. Unlike `delay()`, this lets all sensors keep reporting and multiple fingers respond concurrently. Each finger must return past a release threshold before it can trigger again.
 
 Assistance is disabled in firmware by default; servos start detached. Before enabling, establish the correct servo direction, pulse range, unloaded rest position, mechanically limited travel and independent emergency release. `0°→180°` is not assumed safe. There is no force/tension sensor or validated closed-loop joint controller in this prototype, so angle limits cannot guarantee safe pulling force. Bench testing is required before any use on a person.

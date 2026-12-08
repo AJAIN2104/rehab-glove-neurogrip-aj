@@ -11,6 +11,8 @@ user-export.json
 firmware/RehabGlove/config.h
 .connection.json
 .web-runtime.json
+.servo-settings.json
+.servo-settings.tmp
 *.bin
 *.elf
 *.map

@@ -4,6 +4,7 @@
 #include <esp_system.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
+#include <math.h>
 #include "config.h"
 
 // Original ESP32 DevKit pin mapping (not ESP32-C3/S3).
@@ -20,7 +21,14 @@ enum Phase { REST, HOLD, COOL };
 Phase phase[4] = {REST, REST, REST, REST};
 uint32_t changed[4] = {}, lastSample = 0, heartbeat = 0, bootId;
 String serialCommand;
-const char *FIRMWARE_VERSION = "0.2.0-ota";
+const char *FIRMWARE_VERSION = "0.3.0-servo-follow";
+// New controls use saved raw ranges, independently of display zero.
+int servoMode = -1, servoMask = 0, configuredMask = 0;
+float zeroDeg[4] = {}, travelDeg[4] = {}, openADC[4] = {}, curlADC[4] = {}, commandDeg[4] = {};
+
+bool movementFault() {
+  return digitalRead(STOP_PIN) != LOW || !initialized || (servoMode < 0 && sensorFault());
+}
 bool otaBusy = false, otaSuccess = false, otaAuthorized = false;
 size_t otaExpected = 0, otaReceived = 0;
 uint32_t rebootAt = 0;
@@ -40,6 +48,7 @@ String fault() {
 
 void stopAssistance() {
   armed = false;
+  servoMode = -1; servoMask = 0; configuredMask = 0;
   for (int i=0; i<4; i++) {
     servos[i].detach(); // Stops PWM; does NOT guarantee tendon release.
     phase[i] = REST;
@@ -50,6 +59,31 @@ void stopAssistance() {
 bool command(const String &cmd) {
   if (cmd == "STOP") { stopAssistance(); return true; }
   if (cmd == "HEARTBEAT") { if (!armed) return false; heartbeat=millis(); return true; }
+  if (cmd.startsWith("SET ")) {
+    int i, used = 0; float rest, travel, a, b;
+    if (armed || !ALLOW_ASSISTANCE || otaBusy || rebootAt ||
+        sscanf(cmd.c_str(), "SET %d %f %f %f %f %n", &i, &rest, &travel, &a, &b, &used) != 5 ||
+        used != (int)cmd.length() || i < 0 || i > 3 || !isfinite(rest) || !isfinite(travel) ||
+        !isfinite(a) || !isfinite(b) || rest < 0 || rest > 180 || fabsf(travel) < 1 || fabsf(travel) > 30 ||
+        rest+travel < 0 || rest+travel > 180 || a < 0 || a > 4095 || b < 0 || b > 4095 || fabsf(b-a) < 1) return false;
+    zeroDeg[i]=rest; travelDeg[i]=travel; openADC[i]=a; curlADC[i]=b;
+    configuredMask |= 1 << i;
+    return true;
+  }
+  if (cmd.startsWith("RUN ")) {
+    int mode, mask, used=0;
+    if (armed || !ALLOW_ASSISTANCE || otaBusy || rebootAt || !initialized || digitalRead(STOP_PIN)!=LOW ||
+        sscanf(cmd.c_str(), "RUN %d %d %n", &mode, &mask, &used)!=2 || used!=(int)cmd.length() ||
+        mode<0 || mode>1 || mask<1 || mask>15 || (mask & configuredMask)!=mask) return false;
+    servoMode=mode; servoMask=mask;
+    for (int i=0; i<4; i++) if (mask & (1 << i)) {
+      servos[i].setPeriodHertz(50);
+      servos[i].attach(SERVO[i], SERVO_MIN_US, SERVO_MAX_US);
+      if (!servos[i].attached()) { stopAssistance(); return false; }
+      commandDeg[i]=zeroDeg[i]; servos[i].write((int)commandDeg[i]);
+    }
+    heartbeat=millis(); armed=true; return true;
+  }
   if (cmd != "ARM" || !ALLOW_ASSISTANCE || fault().length() || otaBusy || rebootAt) return false;
   if (armed) return false; // ARM is not a heartbeat or a way to restart a hold timer.
   for (int i=0; i<4; i++)
@@ -73,7 +107,10 @@ String telemetry() {
   for (int i=0; i<4; i++) { if(i) out+=","; out+=String((int)filtered[i]); }
   out += "],\"armed\":" + String(armed ? "true" : "false") +
     ",\"fault\":\"" + fault() + "\",\"assist_allowed\":" +
-    String(ALLOW_ASSISTANCE ? "true" : "false") + "}";
+    String(ALLOW_ASSISTANCE ? "true" : "false") + ",\"servo_control_version\":1,\"servo_mode\":" +
+    String(servoMode) + ",\"servo_mask\":" + String(servoMask) + ",\"servo_command_deg\":[";
+  for (int i=0; i<4; i++) { if(i) out+=","; out+=(armed && (servoMask & (1<<i))) ? String(commandDeg[i],1) : "null"; }
+  out += "]}";
   return out;
 }
 
@@ -176,12 +213,12 @@ void setup() {
 void loop() {
   uint32_t now=millis();
   if (rebootAt && (int32_t)(now-rebootAt) >= 0) ESP.restart();
-  if (armed && (now-heartbeat > LEASE_MS || fault().length())) stopAssistance();
+  if (armed && (now-heartbeat > LEASE_MS || movementFault())) stopAssistance();
   server.handleClient();
   while (Serial.available()) {
     char c=Serial.read();
     if (c=='\n') { serialCommand.trim(); command(serialCommand); serialCommand=""; }
-    else if (serialCommand.length()<32) serialCommand+=c;
+    else if (serialCommand.length()<160) serialCommand+=c;
     else serialCommand="";
   }
   now=millis();
@@ -192,8 +229,17 @@ void loop() {
     filtered[i]=initialized ? filtered[i]+.25f*(raw[i]-filtered[i]) : raw[i];
   }
   initialized=true;
-  if (armed && (now-heartbeat > LEASE_MS || fault().length())) stopAssistance();
-  for (int i=0; i<4 && armed; i++) {
+  if (armed && (now-heartbeat > LEASE_MS || movementFault())) stopAssistance();
+  if (armed && servoMode >= 0) {
+    for (int i=0; i<4; i++) if (servoMask & (1 << i)) {
+      float curl = constrain((filtered[i]-openADC[i])/(curlADC[i]-openADC[i]), 0.0f, 1.0f);
+      float target = zeroDeg[i] + (servoMode == 1 ? travelDeg[i]*curl : 0);
+      // 0.5 degree per 50ms sample, at most 10 degrees/sec after attachment.
+      commandDeg[i] += constrain(target-commandDeg[i], -0.5f, 0.5f);
+      servos[i].write((int)roundf(commandDeg[i]));
+    }
+  }
+  for (int i=0; i<4 && armed && servoMode < 0; i++) {
     bool bent=BEND_INCREASES[i] ? filtered[i]>THRESHOLD[i] : filtered[i]<THRESHOLD[i];
     bool released=BEND_INCREASES[i] ? filtered[i]<THRESHOLD[i]-100 : filtered[i]>THRESHOLD[i]+100;
     if (phase[i]==REST) {

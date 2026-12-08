@@ -31,14 +31,19 @@ class Stream:
         self.calibration = None
         self.zero_baseline = None
         self.zero_revision = 0
+        self.command_lock = threading.RLock()
+        self.servo_session = None
 
     def command(self, command):
-        if self.command_sender:
-            self.command_sender(command)
-        elif self.port:
-            self.port.write((command + '\n').encode())
-        else:
-            raise ValueError('No device command connection')
+        with self.command_lock:
+            if command == 'STOP':
+                self.servo_session = None
+            if self.command_sender:
+                self.command_sender(command)
+            elif self.port:
+                self.port.write((command + '\n').encode())
+            else:
+                raise ValueError('No device command connection')
 
     def accept(self, packet):
         raw = packet.get('raw')
@@ -57,6 +62,8 @@ class Stream:
             self.boot, self.previous_ms = boot, ms
             sample = {'t': time.monotonic(), 'device_ms': ms, 'boot': boot, 'raw': raw,
                       'armed': bool(packet.get('armed')), 'fault': packet.get('fault', '')}
+            for key in ('servo_control_version', 'assist_allowed', 'servo_mode', 'servo_command_deg', 'servo_mask'):
+                sample[key] = packet.get(key)
             self.samples.append(sample)
             self.latest = sample
             self.error = None

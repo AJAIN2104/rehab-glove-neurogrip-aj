@@ -34,10 +34,10 @@ function requireLive() { if (!state.connected) throw new Error('Connect your glo
 function requireIdle() { if(state.recording || state.calibration || state.updating) throw new Error('Finish the current recording, calibration or firmware update first.'); }
 function syncLocks() { $('profile-select').disabled = state.calibration || state.recording || state.updating; }
 function navigate() {
-  const page = ['dashboard','calibration','sessions','profiles','firmware'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
+  const page = ['dashboard','calibration','sessions','profiles','firmware','assistance'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
   for(const item of document.querySelectorAll('.page')) item.hidden = item.id !== 'page-' + page;
   for(const item of document.querySelectorAll('[data-page]')) { item.classList.toggle('active', item.dataset.page === page); if(item.dataset.page===page) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current'); }
-  $('page-title').textContent = {dashboard:'A little movement. A step forward.', calibration:'A baseline that belongs to you.',sessions:'Make room for a little progress.',profiles:'Every hand has its own story.',firmware:'A fresh start for your glove.'}[page];
+  $('page-title').textContent = {dashboard:'A little movement. A step forward.', calibration:'A baseline that belongs to you.',sessions:'Make room for a little progress.',profiles:'Every hand has its own story.',firmware:'A fresh start for your glove.',assistance:'Zero your servos. Follow your movement.'}[page];
 }
 window.addEventListener('hashchange',navigate);
 function buildCards() {
@@ -227,6 +227,7 @@ async function poll() {
     if(state.stopped) return;
     if((live.zero_revision || 0)<state.minZeroRevision) {setTimeout(poll,250);return;}
     state.connected=live.connected;
+    state.servoSample=live.sample;
     $('status-dot').classList.toggle('connected',live.connected);
     $('connection-title').textContent=live.connected?(state.mode==='Demo'?'Demo glove connected':'Your glove is connected'):(state.mode?'Waiting for your glove':'Your glove is waiting');
     $('connection-subtitle').textContent=live.connected?(live.sample.fault?'Input status: '+live.sample.fault.replaceAll('_',' '):'Fresh sensor readings · Assistance '+(live.sample.armed?'active':'stopped')):(state.mode?'Check glove power, Wi-Fi or USB. It will reconnect when readings return.':'Power it on, then choose how to connect.');
