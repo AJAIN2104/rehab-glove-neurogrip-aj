@@ -1,16 +1,18 @@
-# Rehab glove — Flask first
+# Rehab glove — local Flask website
 
-ESP32 DevKit firmware + local Python/Flask JSON backend. No website or hand visualizer is built yet, as requested. The live API is ready to drive a visualizer later. Four sensors cover index, middle, ring and pinky; there is no thumb measurement.
+ESP32 DevKit firmware, a Python/Flask backend and a complete local browser dashboard. Four sensors cover index, middle, ring and pinky; there is no thumb measurement. The website works offline after dependencies are installed.
 
-## Desktop app — no terminal
+## Run after uploading firmware — no terminal
 
-Double-click **Glove.pyw**, or the **Rehab Glove** Desktop shortcut on the configured computer. All controls are in a native window: **Connect**, **Live hand**, **Calibration**, **Sessions** and **User settings**. Python with Tkinter must be installed; missing Flask/serial components are installed behind a graphical progress screen on first launch. Keep internet connected for that first setup.
+Power on the ESP32 and double-click the **Rehab Glove** Desktop shortcut, or **Glove.pyw** in this repository. Flask starts in the background and opens the website in your default browser. Opening the shortcut again returns to the running website. No command window, second terminal or typed URL is needed. Python with Tkinter must be installed; missing components install behind a graphical progress screen on first launch. Keep internet connected for that first setup.
 
-Power on the glove, choose Wi-Fi and press **Connect**. The app can join its Wi-Fi automatically using the saved network name/password. Credentials are loaded from the local firmware configuration; change them under **Connection settings** if needed. The first firmware upload is still required. Automatic Wi-Fi joining requires a working Windows Wi-Fi adapter and matching glove credentials; router mode can use the computer's existing network. The desktop app does not upload firmware itself.
+On the website, click **Connect glove**, choose **Wi-Fi** and click **Connect**. The app can join glove Wi-Fi automatically using saved settings. Credentials are read from your local firmware configuration; change them under **Connection settings** if needed. USB and Demo are available in the same menu. Close Arduino Serial Monitor before using USB. Automatic Wi-Fi joining needs a working Windows Wi-Fi adapter and matching credentials. Router mode uses your existing network. The website does not upload firmware; upload it once through Arduino IDE first.
 
-Create a user with **New user**, then use **Calibration**: start, hold straight, capture, curl comfortably, capture and save. Everything is button-driven. **Live hand** shows a schematic that follows calibrated curl, plus raw readings and estimated angles. Without measured angle references it shows percentages. Demo mode includes steady calibration poses for trying the workflow without hardware.
+Create a user with the **+** button or **Create a user**. Open **Calibration**, start, hold your hand straight, capture, curl comfortably, then capture and save. **Overview** shows the animated hand, raw readings, curl percentages and estimated angles. Degrees appear only for fingers with externally measured angle references. Demo includes steady capture poses to try the workflow without hardware.
 
-**Sessions** records movement and shows experimental pattern matches or practice candidates. **User settings** stores approved practice limits. The app never arms assistance. Connection details, including the shared key and Wi-Fi password, are saved only in the ignored `.connection.json` file on this computer; keep that file private.
+**Movement sessions** records training samples, tries experimental identity matching, reviews practice candidates and exports recordings. **User profiles** stores approved practice limits. Pattern matches never switch the user or control servos automatically. The website never arms assistance. **Stop assistance** sends STOP; use a physical release if tension remains. **Close application** shuts down Flask. Closing only the browser tab leaves the local server available for reopening.
+
+Data stays in local SQLite. Credentials stay in the ignored `.connection.json` file or local firmware configuration and are not sent back to the browser. Keep these local files private. The dashboard listens only on this computer's loopback interface; it is not an internet-hosted Site. The earlier native desktop window remains in `desktop.py` for reference; the shortcut opens the website.
 
 ## Alternative terminal launcher
 
@@ -180,4 +182,4 @@ python -m unittest discover -s tests -v
 
 Tests cover reversed dividers, measured and unmeasured baseline calibration, weak/unstable capture rejection, assistance interlocks, stale/duplicate/rebooted/gapped telemetry, session export, experimental matching and bounded practice candidates. Synthetic tests do not establish medical accuracy or real-user identification performance. Hardware validation still requires your actual glove.
 
-Development verification: 32 backend, launcher and desktop-service tests passed, including demo baseline/curl calibration through real local HTTP requests, reconnect/disconnect cleanup and Wi-Fi failure handling. The native desktop window was opened and visually inspected. Firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (937,303 bytes flash, 48,108 bytes globals). No firmware was uploaded and no physical glove or live AP/STA connection was tested.
+Development verification: 37 backend, launcher, connection and website tests passed. Browser checks covered a new user, straight/curl calibration, animated readings, a 10-second recording, reconnect and shutdown using an isolated synthetic-data workspace. The dashboard's desktop layout was visually checked and browser error logs were clear. Firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (937,303 bytes flash, 48,108 bytes globals). No firmware was uploaded and no physical glove or live AP/STA connection was tested.

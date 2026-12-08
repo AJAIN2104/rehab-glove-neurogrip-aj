@@ -72,3 +72,42 @@ class DesktopTests(unittest.TestCase):
             run.return_value.returncode=1
             with self.assertRaises(ValueError) as error: join_wifi('Test network','test-password')
             self.assertNotIn('test-password',str(error.exception))
+
+    def test_website_and_offline_assets_are_served(self):
+        client=self.service.app.test_client()
+        response=client.get('/')
+        self.assertEqual(response.status_code,200)
+        self.assertIn(b'Movement Studio',response.data)
+        response.close()
+        for path in ('/assets/style.css','/assets/app.js'):
+            with client.get(path) as asset:
+                self.assertEqual(asset.status_code,200)
+
+    def test_website_can_connect_demo_without_device_credentials(self):
+        result=self.service.call('connection/connect',{'mode':'Demo'})
+        self.assertEqual(result['mode'],'Demo')
+        self.assertEqual(self.service.call('connection')['mode'],'Demo')
+        self.service.call('demo/pose',{'pose':'straight'})
+        self.assertEqual(self.service.demo_pose,'straight')
+        self.service.call('connection/disconnect',{})
+        self.assertIsNone(self.service.mode)
+
+    def test_connection_settings_do_not_expose_keys_or_passwords(self):
+        result=self.service.call('connection')
+        self.assertNotIn('key',result)
+        self.assertNotIn('password',result)
+        self.assertIn('has_key',result)
+
+    def test_unrelated_websites_cannot_control_glove(self):
+        client=self.service.app.test_client()
+        response=client.post('/api/connection/connect',json={'mode':'Demo'},headers={'Origin':'https://unrelated.example'})
+        self.assertEqual(response.status_code,403)
+        self.assertIsNone(self.service.mode)
+        self.assertEqual(client.get('/api/connection',headers={'Host':'unrelated.example'}).status_code,400)
+
+    def test_web_connection_cannot_interrupt_calibration(self):
+        self.service.connect('Demo')
+        pid=self.service.call('profiles',{'name':'User'})['id']
+        self.service.call(f'profiles/{pid}/calibration/start',{})
+        client=self.service.app.test_client()
+        self.assertEqual(client.post('/api/connection/connect',json={'mode':'Demo'}).status_code,400)

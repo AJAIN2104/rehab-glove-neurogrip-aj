@@ -1,0 +1,275 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const names = ['Index', 'Middle', 'Ring', 'Pinky'];
+const state = {profile:null, profiles:[], current:null, mode:null, connected:false, calibration:false, recording:false, recordId:0, noticeTimer:null, stopped:false};
+const targetCurl = [0,0,0,0], drawnCurl = [0,0,0,0];
+
+async function api(path, data, method) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 40000);
+  try {
+    const response = await fetch('/api/' + path, {method:method || (data === undefined ? 'GET' : 'POST'),
+      headers:data === undefined ? {} : {'Content-Type':'application/json'}, body:data === undefined ? undefined : JSON.stringify(data), signal:controller.signal});
+    const result = await response.json().catch(() => ({error:'The local server could not complete this request.'}));
+    if (!response.ok) throw new Error(result.error || 'Request failed.');
+    return result;
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('Connection timed out. Check the glove is powered on.');
+    if (error instanceof TypeError) throw new Error('The local glove server is unavailable. Open Rehab Glove from your Desktop again.');
+    throw error;
+  } finally { clearTimeout(timeout); }
+}
+function notify(message, error=false) {
+  clearTimeout(state.noticeTimer);
+  $('notice').textContent = message;
+  $('notice').classList.toggle('error', error);
+  $('notice').hidden = false;
+  if (!error) state.noticeTimer = setTimeout(() => {$('notice').hidden=true;}, 8000);
+}
+function safe(action) { return async event => { try { await action(event); } catch(error) { notify(error.message, true); } }; }
+function requireProfile() { if (!state.profile) throw new Error('Create or choose a user first.'); return state.profile; }
+function requireLive() { if (!state.connected) throw new Error('Connect your glove first, or try Demo.'); }
+function requireIdle() { if(state.recording || state.calibration) throw new Error('Finish or cancel the current recording or calibration first.'); }
+function syncLocks() { $('profile-select').disabled = state.calibration || state.recording; }
+function navigate() {
+  const page = ['dashboard','calibration','sessions','profiles'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard';
+  for(const item of document.querySelectorAll('.page')) item.hidden = item.id !== 'page-' + page;
+  for(const item of document.querySelectorAll('[data-page]')) { item.classList.toggle('active', item.dataset.page === page); if(item.dataset.page===page) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current'); }
+  $('page-title').textContent = {dashboard:'A little movement. A step forward.', calibration:'A baseline that belongs to you.',sessions:'Make room for a little progress.',profiles:'Every hand has its own story.'}[page];
+}
+window.addEventListener('hashchange',navigate);
+function buildCards() {
+  names.forEach((name,i) => {
+    const card = document.createElement('article'); card.className='finger-card';
+    card.innerHTML=`<h3><span class="finger-dot"></span>${name}</h3><div class="angle-value" id="value-${i}">—</div><div class="angle-label" id="unit-${i}">awaiting calibration</div><progress id="curl-${i}" max="100" value="0" aria-label="${name} curl"></progress><div class="finger-meta"><span id="raw-${i}">ADC —</span><span id="percent-${i}">Curl —</span></div>`;
+    $('finger-cards').append(card);
+    for(const [parent,prefix] of [['angle-fields','reference'],['limit-fields','limit']]) {
+      const label=document.createElement('label'); label.textContent=name;
+      const input=document.createElement('input'); input.id=`${prefix}-${i}`; input.type='number';input.min='0'; input.max='180'; input.step='0.1';input.placeholder=prefix==='limit'?'Approved degrees':'Optional degrees';
+      label.append(input); $(parent).append(label);
+    }
+  });
+}
+async function loadProfiles(preferred) {
+  state.profiles = await api('profiles');
+  const chosen = preferred || state.profile;
+  $('profile-select').replaceChildren(); $('profile-list').replaceChildren();
+  if (!state.profiles.length) {
+    const option=document.createElement('option');option.value='';option.textContent='Choose a user';$('profile-select').append(option);
+    const p=document.createElement('p');p.textContent='Create a user to save a personal baseline.';$('profile-list').append(p);
+    state.profile=null; state.current=null; renderUser(); return;
+  }
+  for(const user of state.profiles) {
+    const option=document.createElement('option');option.value=user.id;option.textContent=user.name;$('profile-select').append(option);
+    const row=document.createElement('button');row.className='profile-row';row.type='button';row.dataset.user=user.id;
+    const name=document.createElement('span');name.textContent=user.name;const label=document.createElement('span');label.textContent='Select';row.append(name,label);
+    row.addEventListener('click',safe(async()=>{requireIdle();await selectProfile(user.id);}));$('profile-list').append(row);
+  }
+  await selectProfile(state.profiles.some(p=>p.id===Number(chosen)) ? Number(chosen) : state.profiles[0].id);
+}
+async function selectProfile(id) {
+  state.profile=Number(id);state.current=await api('profiles/'+state.profile);
+  $('profile-select').value=state.profile;
+  document.querySelectorAll('[data-user]').forEach(row=>row.classList.toggle('selected',Number(row.dataset.user)===state.profile));
+  for(let i=0;i<4;i++) $(`limit-${i}`).value=state.current.limits ? state.current.limits[i] : '';
+  renderUser();await loadModel();
+}
+function renderUser() {
+  const user=state.current, calibrated=!!user?.curl;
+  $('user-name').textContent=user?.name || 'Make it yours';
+  $('user-initial').textContent=user?.name?.slice(0,1).toUpperCase() || '?';
+  $('user-detail').textContent=user ? (calibrated?'Your baseline is saved. Each reading uses your personal calibration.':'Your profile is ready. Capture a baseline to personalize your glove.') : 'Choose a profile to keep your calibration and movement recordings together.';
+  $('new-user-card').textContent=user?'Create another user':'Create a user';
+  $('next-title').textContent=calibrated?'Ready for a little movement':'Start with a baseline';
+  $('next-copy').textContent=calibrated?'Open a short session to record how your fingers move today.':'A straight-hand and comfortable-curl capture make these readings personal to you.';
+  $('go-calibration').textContent=calibrated?'Open movement sessions':'Open calibration';
+}
+async function loadModel() {
+  const model=await api('model');const count=model.sessions_per_profile?.[state.profile] || 0;
+  $('session-count').textContent=count===1?'1 saved session':`${count} saved sessions`;
+}
+async function loadConnection() {
+  const settings=await api('connection');state.mode=settings.mode;
+  $('address').value=settings.address;$('ssid').value=settings.ssid;$('autojoin').checked=settings.autojoin;
+  $('device-key').placeholder=settings.has_key?'Saved · leave blank to keep it':'Enter the firmware device key';
+  $('wifi-password').placeholder=settings.has_password?'Saved · leave blank to keep it':'Enter the glove Wi-Fi password';
+  const old=$('usb-port').value;$('usb-port').replaceChildren();
+  const blank=document.createElement('option');blank.value='';blank.textContent='Select your ESP32';$('usb-port').append(blank);
+  for(const port of settings.ports) {const option=document.createElement('option');option.value=port.device;option.textContent=port.label;$('usb-port').append(option);}
+  if(settings.ports.some(p=>p.device===old)) $('usb-port').value=old;
+  else { const likely=settings.ports.filter(p=>p.likely_esp32);if(likely.length===1) $('usb-port').value=likely[0].device; }
+  return settings;
+}
+function connectionFields() { $('wifi-fields').hidden=$('mode').value!=='Wi-Fi';$('usb-fields').hidden=$('mode').value!=='USB'; }
+async function openConnection(advanced=false) {requireIdle();await loadConnection();$('mode').value=state.mode || 'Wi-Fi';connectionFields();$('advanced-settings').open=advanced;$('connection-error').textContent='';$('connection-dialog').showModal();}
+async function connect(mode,custom={}) {
+  requireIdle();
+  $('connect-open').disabled=true;$('demo-connect').disabled=true;$('connection-submit').disabled=true;
+  $('connection-title').textContent='Connecting to your glove…';
+  try {
+    await api('connection/connect',{mode,...custom});state.mode=mode;
+    $('connection-dialog').close();$('device-key').value='';$('wifi-password').value='';
+    notify(mode==='Demo'?'Demo is running with synthetic readings. Try calibration or create a user.':'Connection started. Waiting for fresh readings from your glove.');
+  } finally { $('connect-open').disabled=false;$('demo-connect').disabled=false;$('connection-submit').disabled=false; }
+}
+async function setDemoPose(pose) { if(state.mode==='Demo') await api('demo/pose',{pose}); }
+function calibrationState(step) {
+  state.calibration=step==='straight'||step==='curl';syncLocks();
+  for(const s of ['straight','curl','save']) $('step-'+s).classList.toggle('active',s===step);
+  $('cal-start').hidden=state.calibration;$('cal-cancel').hidden=!state.calibration;
+  $('cal-baseline').hidden=step!=='straight';$('cal-curl').hidden=step!=='curl';
+  const text={straight:['Keep your hand straight','Use your comfortable starting pose. Hold still for two seconds, then capture your baseline.'],curl:['Curl at your own pace','Bend only to a comfortable position. Hold still, then capture and save.'],save:['Your baseline is saved','Open Overview to watch your hand move. Recalibrate whenever glove placement changes.'],idle:['Begin with your hand at rest','Keep your hand straight, or use your comfortable starting pose. We’ll make this your personal baseline.']}[step];
+  $('cal-title').textContent=text[0];$('cal-description').textContent=text[1];
+  if(state.calibration) {
+    const button=$(step==='straight'?'cal-baseline':'cal-curl');button.disabled=true;
+    $('cal-wait').textContent='Hold steady…';
+    setTimeout(()=>{if(state.calibration && !button.hidden){button.disabled=false;$('cal-wait').textContent='Ready to capture when you are.';}},2000);
+  } else $('cal-wait').textContent='';
+}
+async function startCalibration() { requireLive();requireIdle();const pid=requireProfile();await api(`profiles/${pid}/calibration/start`,{});await setDemoPose('straight');calibrationState('straight'); }
+async function captureBaseline() {
+  $('cal-baseline').disabled=true;
+  try { await api('calibration/baseline',{});await setDemoPose('curl');calibrationState('curl'); }
+  catch(error){$('cal-baseline').disabled=false;throw error;}
+}
+async function captureCurl() {
+  const values=names.map((_,i)=>$(`reference-${i}`).value.trim());
+  const angles=values.map(value=>value===''?null:Number(value));
+  if(angles.some(value=>value!==null && (!Number.isFinite(value)||value<=0||value>180))) throw new Error('Enter measured angles between 0 and 180°, or leave blank.');
+  $('cal-curl').disabled=true;
+  try {
+    await api('calibration/curl',angles.every(v=>v===null)?{}:{angles_deg:angles});await api('calibration/finish',{});
+    await setDemoPose('move');calibrationState('save');await selectProfile(state.profile);notify('Calibration saved for '+state.current.name+'.');
+  } catch(error){$('cal-curl').disabled=false;throw error;}
+}
+async function cancelCalibration() {await api('calibration/cancel',{});await setDemoPose('move');calibrationState('idle');notify('Calibration cancelled. Your saved baseline is unchanged.');}
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function record(kind) {
+  requireIdle();requireLive();const pid=requireProfile();const id=++state.recordId;
+  state.recording=true;syncLocks();$('record-progress').hidden=false;$('record-cancel').hidden=false;$('session-result').textContent='';
+  document.querySelectorAll('[data-record]').forEach(b=>b.disabled=true);
+  try {
+    await api('stop',{});
+    for(let i=0;i<40;i++) {
+      if(id!==state.recordId) return;
+      $('record-progress').value=i/4;$('record-title').textContent=`Move comfortably · ${Math.ceil(10-i/4)} seconds left`;
+      $('record-description').textContent='Slowly flex and release your fingers within your comfortable range.';
+      await wait(250);
+    }
+    if(id!==state.recordId) return;
+    const path={record:`profiles/${pid}/sessions`,identify:'identify',suggest:`profiles/${pid}/suggestions`}[kind];
+    const result=await api(path,{seconds:10});
+    if(id!==state.recordId) return;
+    $('record-progress').value=10;$('record-title').textContent='Recording complete';
+    $('record-description').textContent='Your observations are ready below.';
+    if(kind==='record') { $('session-result').textContent=`Session ${result.session_id} saved for ${state.current.name}.`;await loadModel(); }
+    else if(kind==='identify') {
+      const name=state.profiles.find(p=>p.id===result.match)?.name;
+      $('session-result').textContent=`Candidate: ${name || 'Unknown or ambiguous'}\n${result.reason}\n\nConfirm the user manually. This does not change your selected profile or assistance settings.`;
+    } else if(!result.fingers) $('session-result').textContent=result.message;
+    else $('session-result').textContent='Practice candidates for clinician review. No assistance is started.\n\n'+result.fingers.map(f=>`${f.finger[0].toUpperCase()+f.finger.slice(1)}: ${f.observed_min_deg.toFixed(1)}–${f.observed_max_deg.toFixed(1)}° observed · Target ${f.candidate_target_deg===null?'withheld':f.candidate_target_deg+'°'}\n${f.quality}`).join('\n\n');
+  } finally {
+    if(id===state.recordId) { state.recording=false;syncLocks();$('record-cancel').hidden=true;document.querySelectorAll('[data-record]').forEach(b=>b.disabled=false); }
+  }
+}
+function cancelRecord() {++state.recordId;state.recording=false;syncLocks();$('record-cancel').hidden=true;$('record-progress').hidden=true;$('record-title').textContent='Recording cancelled';$('record-description').textContent='Collection stopped. Any recording already saved is kept.';document.querySelectorAll('[data-record]').forEach(b=>b.disabled=false);}
+async function poll() {
+  if(state.stopped) return;
+  try {
+    const live=await api('live'+(state.profile?`?profile_id=${state.profile}`:''));
+    if(state.stopped) return;
+    state.connected=live.connected;
+    $('status-dot').classList.toggle('connected',live.connected);
+    $('connection-title').textContent=live.connected?(state.mode==='Demo'?'Demo glove connected':'Your glove is connected'):(state.mode?'Waiting for your glove':'Your glove is waiting');
+    $('connection-subtitle').textContent=live.connected?(live.sample.fault?'Input status: '+live.sample.fault.replaceAll('_',' '):'Fresh sensor readings · Assistance '+(live.sample.armed?'active':'stopped')):(state.mode?'Check glove power, Wi-Fi or USB. It will reconnect when readings return.':'Power it on, then choose how to connect.');
+    $('mode-pill').hidden=!state.mode;$('mode-pill').textContent=state.mode;
+    $('disconnect').hidden=!state.mode;$('connect-open').textContent=state.mode?'Change connection':'Connect glove';
+    $('demo-connect').hidden=!!state.mode;
+    $('hand-tag').textContent=live.connected?(state.mode==='Demo'?'Demo readings':'Live readings'):'Awaiting connection';
+    const preview=live.connected && state.mode==='Demo' && !live.curl_percent;
+    $('hand-caption').textContent=preview?'Demo preview · Calibrate to personalize':live.curl_percent && live.connected?'Following your calibrated finger curl':'Calibrate your glove to follow your movement';
+    for(let i=0;i<4;i++) {
+      const degrees=live.connected?live.angles_deg?.[i]:null;
+      const percent=live.connected?live.curl_percent?.[i]:null;
+      $(`value-${i}`).textContent=degrees!==null && degrees!==undefined?degrees.toFixed(0)+'°':percent!==null && percent!==undefined?percent.toFixed(0)+'%':'—';
+      $(`unit-${i}`).textContent=degrees!==null && degrees!==undefined?'estimated bend':percent!==null && percent!==undefined?'comfortable curl':'awaiting calibration';
+      $(`raw-${i}`).textContent='ADC '+(live.connected?live.sample.raw[i]:'—');
+      $(`percent-${i}`).textContent='Curl '+(percent!==null && percent!==undefined?percent.toFixed(0)+'%':'—');
+      $(`curl-${i}`).value=percent || 0;
+      targetCurl[i]=percent ?? (preview?Math.max(0,Math.min(100,(live.sample.raw[i]-1400)/8)):0);
+    }
+  } catch(error) {if(state.stopped)return;state.connected=false;$('connection-title').textContent='Local server unavailable';$('connection-subtitle').textContent='Open Rehab Glove from your Desktop again.';$('status-dot').classList.remove('connected');targetCurl.fill(0);}
+  setTimeout(poll,250);
+}
+
+function drawHand() {
+  const canvas=$('hand'), ctx=canvas.getContext('2d');
+  const width=canvas.clientWidth || 680,height=canvas.clientHeight || 380,dpr=window.devicePixelRatio || 1;
+  if(canvas.width!==Math.round(width*dpr)||canvas.height!==Math.round(height*dpr)){canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);}
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,height);
+  const scale=Math.min(width/500,height/410),cx=width/2,cy=height*.50;
+  ctx.save();ctx.translate(cx,cy);ctx.scale(scale,scale);
+  ctx.fillStyle='#6e906918';ctx.beginPath();ctx.ellipse(8,108,134,19,0,0,Math.PI*2);ctx.fill();
+  const gradient=ctx.createLinearGradient(-110,-30,110,120);gradient.addColorStop(0,'#d3e0c5');gradient.addColorStop(.55,'#b5cc9f');gradient.addColorStop(1,'#8fae79');
+  ctx.fillStyle=gradient;ctx.strokeStyle='#809b6c';ctx.lineWidth=1.3;
+  ctx.beginPath();ctx.moveTo(-90,-4);ctx.bezierCurveTo(-118,35,-104,87,-63,108);ctx.lineTo(-58,151);ctx.quadraticCurveTo(-3,164,51,147);ctx.lineTo(55,106);ctx.bezierCurveTo(101,87,102,45,88,-2);ctx.quadraticCurveTo(0,-26,-90,-4);ctx.fill();ctx.stroke();
+  // Thumb is decorative and never derives an unmeasured joint angle.
+  ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#9cb787';ctx.lineWidth=34;ctx.beginPath();ctx.moveTo(-79,61);ctx.quadraticCurveTo(-131,40,-145,-7);ctx.stroke();ctx.strokeStyle='#c3d6b0';ctx.lineWidth=27;ctx.stroke();
+  const xs=[-68,-20,28,72], lengths=[119,140,128,99];
+  for(let i=0;i<4;i++) {
+    drawnCurl[i]+=(targetCurl[i]-drawnCurl[i])*.12;
+    const t=drawnCurl[i]/100,baseX=xs[i],baseY=-2;
+    let x=baseX,y=baseY;
+    const points=[[x,y]], parts=[.43,.33,.24];
+    for(let j=0;j<3;j++) {
+      const bend=t*(.4+j*.55);
+      x+=Math.sin(bend)*lengths[i]*parts[j]*.38;
+      y-=Math.cos(bend)*lengths[i]*parts[j];points.push([x,y]);
+    }
+    ctx.strokeStyle='#7f9c6a';ctx.lineWidth=i===3?29:34;ctx.beginPath();ctx.moveTo(...points[0]);for(const p of points.slice(1))ctx.lineTo(...p);ctx.stroke();
+    const fill=ctx.createLinearGradient(baseX-14,0,baseX+15,0);fill.addColorStop(0,'#b7cfa3');fill.addColorStop(.45,'#d3e2c7');fill.addColorStop(1,'#a3bd8d');ctx.strokeStyle=fill;ctx.lineWidth=i===3?26:31;ctx.stroke();
+    ctx.lineWidth=1;ctx.strokeStyle='#79956370';
+    for(const [px,py] of points.slice(1,3)){ctx.beginPath();ctx.moveTo(px-9,py+2);ctx.quadraticCurveTo(px,py+6,px+9,py+2);ctx.stroke();}
+    const tip=points[3];ctx.fillStyle='#e4ecdb';ctx.beginPath();ctx.ellipse(tip[0],tip[1]+5,7,i===3?9:11,0,0,Math.PI*2);ctx.fill();
+    ctx.strokeStyle='#9db88b';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(baseX-4,15);ctx.lineTo(baseX-7,61);ctx.stroke();
+  }
+  ctx.strokeStyle='#839f6e80';ctx.lineWidth=1.2;ctx.beginPath();ctx.moveTo(-58,63);ctx.quadraticCurveTo(-15,32,45,42);ctx.moveTo(-61,82);ctx.quadraticCurveTo(-5,59,49,68);ctx.stroke();
+  ctx.restore();requestAnimationFrame(drawHand);
+}
+
+for(const button of document.querySelectorAll('[data-close]')) button.addEventListener('click',()=>$(button.dataset.close).close());
+$('connect-open').addEventListener('click',safe(()=>openConnection()));
+$('settings-open').addEventListener('click',safe(()=>openConnection(true)));
+$('mode').addEventListener('change',connectionFields);
+$('refresh-ports').addEventListener('click',safe(loadConnection));
+$('demo-connect').addEventListener('click',safe(()=>connect('Demo')));
+$('connection-form').addEventListener('submit',async event=>{
+  event.preventDefault();$('connection-error').textContent='';
+  try {await connect($('mode').value,{address:$('address').value.trim(),ssid:$('ssid').value.trim(),key:$('device-key').value,password:$('wifi-password').value,autojoin:$('autojoin').checked,port:$('usb-port').value});}
+  catch(error){$('connection-error').textContent=error.message;}
+});
+$('disconnect').addEventListener('click',safe(async()=>{requireIdle();await api('connection/disconnect',{});state.mode=null;notify('Glove disconnected.');}));
+$('stop').addEventListener('click',safe(async()=>{if(state.recording)cancelRecord();await api('stop',{});notify('Stop command sent. Use the physical release if tension remains.');}));
+for(const id of ['new-profile-open','new-user-card','profile-create']) $(id).addEventListener('click',safe(async()=>{requireIdle();$('user-dialog').showModal();}));
+$('user-form').addEventListener('submit',safe(async event=>{event.preventDefault();requireIdle();const result=await api('profiles',{name:$('new-name').value.trim()});await loadProfiles(result.id);$('user-dialog').close();$('new-name').value='';notify('User created. You can now capture a baseline.');}));
+$('profile-select').addEventListener('change',safe(async()=>{requireIdle();await selectProfile($('profile-select').value);}));
+$('go-calibration').addEventListener('click',()=>location.hash=state.current?.curl?'sessions':'calibration');
+$('cal-start').addEventListener('click',safe(startCalibration));$('cal-baseline').addEventListener('click',safe(captureBaseline));$('cal-curl').addEventListener('click',safe(captureCurl));$('cal-cancel').addEventListener('click',safe(cancelCalibration));
+document.querySelectorAll('[data-record]').forEach(button=>button.addEventListener('click',safe(()=>record(button.dataset.record))));
+$('record-cancel').addEventListener('click',cancelRecord);
+$('limits-form').addEventListener('submit',safe(async event=>{event.preventDefault();const pid=requireProfile();const values=names.map((_,i)=>$(`limit-${i}`).value.trim());if(values.some(v=>v===''))throw new Error('Enter all four approved limits.');await api('profiles/'+pid,{limits:values.map(Number)},'PATCH');await selectProfile(pid);notify('Approved practice limits saved.');}));
+$('export').addEventListener('click',safe(async()=>{const pid=requireProfile(),data=await api(`profiles/${pid}/export`),blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`glove-user-${pid}-recordings.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}));
+$('shutdown-open').addEventListener('click',()=>$('shutdown-dialog').showModal());
+$('shutdown-footer').addEventListener('click',()=>$('shutdown-dialog').showModal());
+$('shutdown-confirm').addEventListener('click',safe(async()=>{if(state.recording)cancelRecord();await api('server/shutdown',{});state.stopped=true;state.connected=false;targetCurl.fill(0);$('status-dot').classList.remove('connected');$('shutdown-dialog').close();notify('Glove application closed. You can close this tab.');$('connection-title').textContent='Application closed';$('connection-subtitle').textContent='Open Rehab Glove from your Desktop to start again.';}));
+async function init() {
+  buildCards();navigate();drawHand();
+  try {
+    await loadProfiles();await loadConnection();
+    const calibration=await api('calibration/status');
+    if(calibration.mode==='calibration') {await selectProfile(calibration.profile_id);calibrationState(calibration.step==='finish'?'curl':calibration.step==='straight'?'straight':'curl');}
+    else calibrationState('idle');
+  } catch(error) {notify(error.message,true);}
+  poll();
+}
+init();

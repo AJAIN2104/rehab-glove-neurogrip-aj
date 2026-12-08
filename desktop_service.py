@@ -53,17 +53,20 @@ def join_wifi(ssid,password):
 
 
 class DesktopService:
-    def __init__(self,db_path=None):
+    def __init__(self,db_path=None,port=0):
         self.stream=Stream()
         self.app=create_app(db_path=db_path,stream=self.stream)
         self.engine=self.app.extensions['glove_engine']
         self.stop_event=threading.Event()
-        self.server=make_server('127.0.0.1',0,self.app,threaded=True)
-        self.url=f'http://127.0.0.1:{self.server.server_port}'
-        threading.Thread(target=self.server.serve_forever,daemon=True).start()
+        self.shutdown_requested=threading.Event()
         self.worker=None
         self.mode=None
         self.demo_pose='move'
+        from web_control import register_web
+        register_web(self)
+        self.server=make_server('127.0.0.1',port,self.app,threaded=True)
+        self.url=f'http://127.0.0.1:{self.server.server_port}'
+        threading.Thread(target=self.server.serve_forever,daemon=True).start()
 
     def call(self,path,data=None,method=None):
         req=urllib.request.Request(self.url+'/api/'+path,

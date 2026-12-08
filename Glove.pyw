@@ -5,6 +5,10 @@ import queue
 import subprocess
 import sys
 import threading
+import webbrowser
+import json
+import re
+import urllib.request
 import tkinter as tk
 from tkinter import ttk
 
@@ -55,8 +59,36 @@ def poll():
             progress.stop()
             for child in root.winfo_children(): child.destroy()
             try:
-                from desktop import GloveWindow
-                GloveWindow(root)
+                import logging
+                from desktop_service import DesktopService
+                logging.getLogger('werkzeug').setLevel(logging.ERROR)
+                runtime=ROOT/'.web-runtime.json'
+                try:
+                    old_url=json.loads(runtime.read_text()).get('url','')
+                    if re.fullmatch(r'http://127\.0\.0\.1:[0-9]+',old_url):
+                        with urllib.request.urlopen(old_url+'/api/server/status',timeout=.7) as response:
+                            if json.load(response).get('application')=='rehab-glove':
+                                webbrowser.open(old_url)
+                                root.destroy()
+                                return
+                except (OSError,ValueError,AttributeError): pass
+                service=DesktopService()
+                runtime.write_text(json.dumps({'url':service.url}))
+                root.withdraw()
+                if not webbrowser.open(service.url):
+                    root.deiconify()
+                    ttk.Label(root,text='Your glove website is running locally.').pack(pady=20)
+                    ttk.Button(root,text='Open glove website',command=lambda:webbrowser.open(service.url)).pack()
+                    ttk.Button(root,text='Close app',command=service.shutdown_requested.set).pack(pady=10)
+                def check_shutdown():
+                    if service.shutdown_requested.is_set():
+                        service.close()
+                        try:
+                            if json.loads(runtime.read_text()).get('url')==service.url: runtime.unlink()
+                        except (OSError,ValueError): pass
+                        root.destroy()
+                    else: root.after(250,check_shutdown)
+                root.after(250,check_shutdown)
             except Exception as exc:
                 ttk.Label(root,text='The app could not open: '+str(exc),wraplength=490).pack(padx=20,pady=30)
             return

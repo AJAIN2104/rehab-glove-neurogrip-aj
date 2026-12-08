@@ -10,3 +10,4 @@ arduino-cli.local.yaml
 user-export.json
 firmware/RehabGlove/config.h
 .connection.json
+.web-runtime.json

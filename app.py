@@ -1,4 +1,4 @@
-"""Flask JSON API. No website is served in this first stage."""
+"""Flask sensor API, calibration and local website startup."""
 import argparse
 from collections import deque
 import json
@@ -331,26 +331,20 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if sum(map(bool, (args.port, args.simulate, args.esp32))) != 1:
         parser.error('Choose exactly one: --port COM5, --esp32 IP or --simulate')
-    stream = Stream()
-    if args.simulate:
-        import math
-        def simulate():
-            start = time.monotonic()
-            while True:
-                elapsed = time.monotonic() - start
-                stream.accept({'type': 'sample', 'ms': int(elapsed*1000), 'boot': 'simulation',
-                    'raw': [round(1400+350*(1+math.sin(elapsed+i*.3))) for i in range(4)],
-                    'armed': False, 'fault': ''})
-                time.sleep(.05)
-        worker = simulate
-        stream.command_sender = lambda command: None
-    elif args.esp32:
+    token = None
+    if args.esp32:
         import os
         token = os.environ.get('GLOVE_DEVICE_KEY')
         if not token or len(token) < 16:
             parser.error('Set GLOVE_DEVICE_KEY to the same >=16-character key as firmware config.h')
-        worker = lambda: wifi_worker(stream, args.esp32, token)
-    else:
-        worker = lambda: serial_worker(stream, args.port)
-    threading.Thread(target=worker, daemon=True).start()
-    create_app(stream=stream).run(host='127.0.0.1', port=5000, debug=False, threaded=True)
+    from desktop_service import DesktopService
+    service = DesktopService(port=5000)
+    try:
+        service.connect('Demo' if args.simulate else 'Wi-Fi' if args.esp32 else 'USB',
+                        address=args.esp32 or '', key=token or '', port=args.port or '')
+        print('Rehab Glove website: ' + service.url, flush=True)
+        while not service.shutdown_requested.wait(.5): pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        service.close()
