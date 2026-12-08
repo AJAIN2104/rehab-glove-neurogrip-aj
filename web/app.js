@@ -46,6 +46,14 @@ function buildCards() {
     card.innerHTML=`<h3><span class="finger-dot"></span>${name}</h3><div class="angle-value" id="value-${i}">—</div><div class="angle-label" id="unit-${i}">awaiting calibration</div><progress id="curl-${i}" max="100" value="0" aria-label="${name} curl"></progress><div class="finger-meta"><span id="raw-${i}">Raw ADC —</span><span id="delta-${i}">Change —</span><span id="percent-${i}">Curl —</span></div><p class="sensor-warning" id="health-${i}"></p>`;
     $('finger-cards').append(card);
     const diagnostic=document.createElement('div');diagnostic.id=`cal-reading-${i}`;diagnostic.textContent=name+': waiting for data';$('cal-readings').append(diagnostic);
+    const individual=document.createElement('div');individual.className='individual-row';
+    const label=document.createElement('strong');label.textContent=name;individual.append(label);
+    for(const [text,pose] of [['Capture straight','open'],['Capture curl','bent'],['Save finger','save']]) {
+      const button=document.createElement('button');button.type='button';button.className='button';button.textContent=text;button.setAttribute('aria-label',`${text} ${name}`);
+      button.addEventListener('click',safe(()=>individualCapture(i,pose)));individual.append(button);
+    }
+    const status=document.createElement('span');status.id=`individual-status-${i}`;status.className='muted';individual.append(status);
+    $('individual-fingers').append(individual);
     for(const [parent,prefix] of [['angle-fields','reference'],['limit-fields','limit']]) {
       const label=document.createElement('label'); label.textContent=name;
       const input=document.createElement('input'); input.id=`${prefix}-${i}`; input.type='number';input.min='0'; input.max='180'; input.step='0.1';input.placeholder=prefix==='limit'?'Approved degrees':'Optional degrees';
@@ -117,6 +125,7 @@ async function connect(mode,custom={}) {
 }
 async function setDemoPose(pose) { if(state.mode==='Demo') await api('demo/pose',{pose}); }
 function calibrationState(step) {
+  document.querySelector('.steps').hidden=false;
   state.calibration=step==='straight'||step==='curl';syncLocks();
   for(const s of ['straight','curl','save']) $('step-'+s).classList.toggle('active',s===step);
   $('cal-start').hidden=state.calibration;$('cal-cancel').hidden=!state.calibration;
@@ -150,6 +159,37 @@ async function captureCurl() {
   } catch(error){$('cal-curl').disabled=false;$('cal-message').textContent=error.message;throw error;}
 }
 async function cancelCalibration() {await api('calibration/cancel',{});await setDemoPose('move');calibrationState('idle');notify('Calibration cancelled. Your saved baseline is unchanged.');}
+async function individualCapture(finger,pose) {
+  requireLive();const pid=requireProfile();
+  if(state.recording || state.updating || state.fingerBusy)throw new Error('Wait for the current operation to finish.');
+  state.fingerBusy=true;
+  document.querySelectorAll('.individual-row button').forEach(b=>b.disabled=true);
+  try {
+    if(!state.calibration) {
+      await api(`profiles/${pid}/calibration/start`,{});calibrationState('straight');
+    }
+    document.querySelector('.steps').hidden=true;
+    $('cal-title').textContent='One finger, its own range';
+    $('cal-description').textContent='Capture straight and curl for the finger you choose, then save it. Repeat for other fingers, or finish when ready.';
+    $('cal-baseline').hidden=true;$('cal-curl').hidden=true;$('cal-wait').textContent='';
+    if(pose==='save') {
+      const result=await api('calibration/save-finger',{finger});
+      await selectProfile(pid);
+      const item=result.quality[finger];
+      $(`individual-status-${finger}`).textContent=`Saved: ${item.open_raw} to ${item.curl_raw} · ${item.span_adc} ADC range`;
+      $('cal-message').textContent=`${names[finger]} calibrated using its own range. ${item.reason}`;
+      notify(`${names[finger]} saved. Other fingers are unchanged.`);
+    } else {
+      await setDemoPose(pose==='open'?'straight':'curl');
+      $(`individual-status-${finger}`).textContent=`Hold ${names[finger].toLowerCase()} ${pose==='open'?'straight':'curled'} and steady…`;
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      const entered=$(`reference-${finger}`).value.trim();
+      const result=await api('calibration/capture',{finger,pose,angle_deg:pose==='bent' && entered?Number(entered):null});
+      $(`individual-status-${finger}`).textContent=`${pose==='open'?'Straight':'Curl'} captured: ${result.capture[0]} ADC`;
+    }
+  } catch(error) {$(`individual-status-${finger}`).textContent=error.message;throw error;}
+  finally {state.fingerBusy=false;document.querySelectorAll('.individual-row button').forEach(b=>b.disabled=false);}
+}
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function record(kind) {
   requireIdle();requireLive();const pid=requireProfile();const id=++state.recordId;
@@ -282,6 +322,7 @@ $('user-form').addEventListener('submit',safe(async event=>{event.preventDefault
 $('profile-select').addEventListener('change',safe(async()=>{requireIdle();await selectProfile($('profile-select').value);}));
 $('go-calibration').addEventListener('click',()=>location.hash=state.current?.curl?'sessions':'calibration');
 $('cal-start').addEventListener('click',safe(startCalibration));$('cal-baseline').addEventListener('click',safe(captureBaseline));$('cal-curl').addEventListener('click',safe(captureCurl));$('cal-cancel').addEventListener('click',safe(cancelCalibration));
+$('individual-done').addEventListener('click',safe(async()=>{if(state.fingerBusy)throw new Error('Wait for the capture to finish.');await api('calibration/cancel',{});await setDemoPose('move');calibrationState('save');await selectProfile(requireProfile());notify('Individual calibration finished. Saved finger ranges are kept.');}));
 document.querySelectorAll('[data-record]').forEach(button=>button.addEventListener('click',safe(()=>record(button.dataset.record))));
 $('record-cancel').addEventListener('click',cancelRecord);
 $('limits-form').addEventListener('submit',safe(async event=>{event.preventDefault();const pid=requireProfile();const values=names.map((_,i)=>$(`limit-${i}`).value.trim());if(values.some(v=>v===''))throw new Error('Enter all four approved limits.');await api('profiles/'+pid,{limits:values.map(Number)},'PATCH');await selectProfile(pid);notify('Approved practice limits saved.');}));

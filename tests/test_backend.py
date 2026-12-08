@@ -54,7 +54,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(angle(1500, [1000,2000,0,80]),40)
         self.assertEqual(angle(1500, [2000,1000,0,80]),40)
         self.assertEqual(angle(3000, [1000,2000,0,80]),80)
-        with self.assertRaises(ValueError): angle(1000,[1000,1002,0,80])
+        with self.assertRaises(ValueError): angle(1000,[1000,1000,0,80])
 
     def test_first_valid_sample_zeroes_each_sensor_independently(self):
         raw=[1200,1700,2300,2900]
@@ -119,7 +119,7 @@ class BackendTests(unittest.TestCase):
     def test_weak_calibration_rejected(self):
         self.start(); self.fill()
         self.client.post('/api/calibration/baseline')
-        self.fill(1002)
+        self.fill(1000)
         self.client.post('/api/calibration/curl',json={})
         self.assertEqual(self.client.post('/api/calibration/finish').status_code,400)
         self.assertIsNone(self.engine.profile(self.pid)['curl'])
@@ -145,10 +145,37 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.engine.curl_percent(self.pid,[91,144,0,18]),[50,50,None,50])
         self.assertFalse(profile['quality'][2]['usable'])
 
-    def test_small_change_indistinguishable_from_noise_is_rejected(self):
-        with self.assertRaisesRegex(ValueError,'noise'):
-            self.engine.save_calibration(self.pid,{i:[1000,0,6] for i in range(4)},
-                {i:[1020,None,6] for i in range(4)})
+    def test_noisy_but_distinct_range_is_saved_with_warning(self):
+        quality=self.engine.save_calibration(self.pid,{i:[1000,0,6] for i in range(4)},
+            {i:[1002,None,6] for i in range(4)})
+        self.assertTrue(all(q['usable'] and q['low_confidence'] for q in quality))
+        self.assertEqual(self.engine.curl_percent(self.pid,[1001]*4),[50]*4)
+
+    def test_very_low_endpoints_are_usable_when_different(self):
+        self.engine.save_calibration(self.pid,{i:[0,0,0] for i in range(4)},
+            {i:[2,None,0] for i in range(4)})
+        self.assertEqual(self.engine.curl_percent(self.pid,[1]*4),[50]*4)
+
+    def test_one_count_range_is_accepted_with_coarse_resolution_warning(self):
+        quality=self.engine.save_calibration(self.pid,{i:[3,0,0] for i in range(4)},
+            {i:[4,None,0] for i in range(4)})
+        self.assertTrue(all(q['usable'] and q['low_confidence'] for q in quality))
+
+    def test_saving_one_finger_preserves_the_other_ranges(self):
+        self.engine.save_calibration(self.pid,{i:[100,0,0] for i in range(4)},
+            {i:[120,None,0] for i in range(4)})
+        self.engine.save_calibration(self.pid,{2:[3,0,0]},{2:[7,None,0]})
+        self.assertEqual(self.engine.profile(self.pid)['curl'],[[100,120],[100,120],[3,7],[100,120]])
+
+    def test_individual_capture_can_save_without_all_four_fingers(self):
+        self.start();self.fill(3)
+        result=self.client.post('/api/calibration/capture',json={'finger':2,'pose':'open'})
+        self.assertEqual(result.status_code,200)
+        self.fill(7)
+        self.assertEqual(self.client.post('/api/calibration/capture',json={'finger':2,'pose':'bent'}).status_code,200)
+        result=self.client.post('/api/calibration/save-finger',json={'finger':2})
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(self.engine.profile(self.pid)['curl'],[None,None,[3,7],None])
 
     def test_low_and_zero_channels_can_be_display_zeroed(self):
         self.stream.accept({'type':'sample','boot':1,'ms':50,'raw':[101,154,0,11],'fault':'sensor_rail'})

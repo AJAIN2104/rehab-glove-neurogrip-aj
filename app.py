@@ -335,9 +335,11 @@ def create_app(db_path=None, stream=None):
         finger, pose = data['finger'], data['pose']
         if type(finger) is not int or finger not in range(4) or pose not in ('open', 'bent'):
             raise ValueError('finger must be integer 0–3; pose must be open or bent')
-        degrees = finite(data['angle_deg'])
-        if not 0 <= degrees <= 180:
-            raise ValueError('angle_deg must be 0–180, measured externally')
+        degrees = 0 if pose=='open' else data.get('angle_deg')
+        if degrees is not None:
+            degrees = finite(degrees)
+            if not 0 <= degrees <= 180 or (pose=='bent' and degrees==0):
+                raise ValueError('Measured curl angle must be greater than 0 and at most 180 degrees')
         rows = stream.window(1.2, allow_sensor_fault=True)
         if len(rows) < 10 or rows[-1]['t'] - rows[0]['t'] < .8:
             raise ValueError('Wait for at least one second of fresh readings')
@@ -348,7 +350,24 @@ def create_app(db_path=None, stream=None):
         median = statistics.median(values)
         noise = 1.4826*statistics.median(abs(value-median) for value in values)
         state[pose][finger] = [round(median), degrees, noise]
+        if pose=='open':
+            state['bent'].pop(finger,None)
+            with stream.lock:
+                if stream.zero_baseline is None: stream.zero_baseline=list(stream.latest['raw'])
+                stream.zero_baseline[finger]=round(median)
+                stream.zero_revision+=1
         return jsonify(finger=finger, pose=pose, capture=state[pose][finger])
+
+    @app.post('/api/calibration/save-finger')
+    def save_finger():
+        state=stream.calibration
+        finger=payload().get('finger')
+        if state is None or type(finger) is not int or finger not in range(4):
+            raise ValueError('Start calibration and choose a finger from 0 to 3')
+        if finger not in state['open'] or finger not in state['bent']:
+            raise ValueError('Capture straight and curl for this finger first')
+        quality=engine.save_calibration(state['profile_id'],{finger:state['open'][finger]},{finger:state['bent'][finger]})
+        return jsonify(status='saved',finger=finger,quality=quality,profile=engine.profile(state['profile_id']))
 
     @app.post('/api/calibration/finish')
     def calibration_finish():

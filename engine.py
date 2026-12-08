@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 FINGERS = ('index', 'middle', 'ring', 'pinky')
-MIN_ADC_SPAN = 5
+MIN_ADC_SPAN = 1
 
 
 def finite(value):
@@ -20,7 +20,7 @@ def finite(value):
 def angle(raw, calibration):
     r0, r1, a0, a1 = map(finite, calibration)
     if abs(r1 - r0) < MIN_ADC_SPAN or not 0 <= a0 < a1 <= 180:
-        raise ValueError('Calibration endpoints need distinct readings (at least 5 ADC counts) and valid measured angles')
+        raise ValueError('Straight and curl must have different ADC readings (at least 1 count), with valid reference angles')
     estimate = a0 + (finite(raw) - r0) * (a1 - a0) / (r1 - r0)
     return round(max(a0, min(a1, estimate)), 2)
 
@@ -117,36 +117,49 @@ class Engine:
         return angles, curl
 
     def save_calibration(self, pid, open_poses, bent_poses):
-        self.profile(pid)
+        previous = self.profile(pid)
         endpoints, calibrated, quality = [], [], []
+        accepted = 0
         for i in range(4):
+            if i not in open_poses or i not in bent_poses:
+                endpoints.append(previous['curl'][i] if previous['curl'] else None)
+                calibrated.append(previous['calibration'][i] if previous['calibration'] else None)
+                prior=previous['curl'][i] if previous['curl'] else None
+                quality.append(previous['quality'][i] if previous['quality'] else
+                               {'finger':FINGERS[i], 'usable':bool(prior), 'span_adc':abs(prior[1]-prior[0]) if prior else 0,
+                                'reason':'Previously calibrated' if prior else 'Not captured yet'})
+                continue
             r0, a0 = open_poses[i][:2]
             r1, a1 = bent_poses[i][:2]
             noise = max(open_poses[i][2] if len(open_poses[i]) > 2 else 0,
                         bent_poses[i][2] if len(bent_poses[i]) > 2 else 0)
             span = abs(r1-r0)
-            required = max(MIN_ADC_SPAN, math.ceil(4*noise))
+            required = MIN_ADC_SPAN
             rail = min(r0,r1) <= 1 or max(r0,r1) >= 4094
-            usable = span >= required and not rail
-            reason = ('ADC at its limit; check this sensor connection' if rail else
-                      f'Change {span:g} ADC is too close to noise; need {required:g} ADC' if not usable else
-                      'Small signal; estimates have limited resolution' if span < 30 else 'Ready')
+            usable = span >= required
+            warnings = []
+            if rail: warnings.append('Endpoint near ADC limit')
+            if noise and span < 4*noise: warnings.append('Noise is large compared with this range')
+            if span < 30: warnings.append('Small range; percentage steps may be coarse')
+            reason = ('Straight and curl are identical; recapture this finger' if not usable else
+                      '; '.join(warnings) or 'Ready')
             quality.append({'finger':FINGERS[i], 'open_raw':r0, 'curl_raw':r1,
                             'span_adc':span, 'noise_adc':round(noise,2), 'required_span_adc':required,
-                            'usable':usable, 'reason':reason})
+                            'usable':usable, 'reason':reason, 'low_confidence':bool(warnings)})
             if not usable:
                 endpoints.append(None); calibrated.append(None)
                 continue
             endpoints.append([r0, r1])
+            accepted += 1
             if a1 is None:
                 calibrated.append(None)
             else:
                 c = [r0, r1, a0, a1]
                 angle(r0, c)
                 calibrated.append(c)
-        if not any(endpoints):
+        if not accepted:
             detail='; '.join(f"{item['finger'].title()}: {item['reason']}" for item in quality)
-            raise ValueError('No reliable curl captured. Hold the poses still and check sensor wiring. '+detail)
+            raise ValueError('No different straight/curl values captured. '+detail)
         with self.db() as db:
             db.execute('UPDATE profiles SET curl=?,calibration=?,quality=? WHERE id=?',
                        (json.dumps(endpoints), json.dumps(calibrated), json.dumps(quality), pid))
