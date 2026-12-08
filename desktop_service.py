@@ -91,6 +91,7 @@ class DesktopService:
             self.stream.samples.clear()
             self.stream.boot=None
             self.stream.previous_ms=None
+            self.stream.zero_baseline=None
             self.stream.error='Disconnected'
         self.mode=None
 

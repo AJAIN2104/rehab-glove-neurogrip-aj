@@ -56,6 +56,52 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(angle(3000, [1000,2000,0,80]),80)
         with self.assertRaises(ValueError): angle(1000,[1000,1020,0,80])
 
+    def test_first_valid_sample_zeroes_each_sensor_independently(self):
+        raw=[1200,1700,2300,2900]
+        self.stream.accept({'type':'sample','boot':1,'ms':50,'raw':raw})
+        live=self.client.get('/api/live').json
+        self.assertEqual(live['zeroed_raw'],[0]*4)
+        self.assertEqual(live['sample']['raw'],raw)
+        self.stream.accept({'type':'sample','boot':1,'ms':100,'raw':[1300,1650,2500,2800]})
+        self.assertEqual(self.client.get('/api/live').json['zeroed_raw'],[100,-50,200,-100])
+
+    def test_startup_angles_zero_without_changing_saved_calibration(self):
+        self.engine.configure(self.pid,[[1000,2000,0,80]]*4)
+        self.stream.accept({'type':'sample','boot':1,'ms':50,'raw':[1800]*4})
+        live=self.client.get(f'/api/live?profile_id={self.pid}').json
+        self.assertEqual(live['angles_deg'],[64]*4)
+        self.assertEqual(live['relative_angles_deg'],[0]*4)
+        self.stream.accept({'type':'sample','boot':1,'ms':100,'raw':[1500]*4})
+        self.assertEqual(self.client.get(f'/api/live?profile_id={self.pid}').json['relative_angles_deg'],[-24]*4)
+        self.assertEqual(self.engine.profile(self.pid)['calibration'],[[1000,2000,0,80]]*4)
+
+    def test_zero_baseline_resets_after_device_reboot(self):
+        self.stream.accept({'type':'sample','boot':1,'ms':50,'raw':[1000]*4})
+        self.stream.accept({'type':'sample','boot':2,'ms':1,'raw':[2500]*4})
+        self.assertEqual(self.client.get('/api/live').json['zeroed_raw'],[0]*4)
+        self.assertEqual(self.stream.zero_baseline,[2500]*4)
+
+    def test_manual_zero_preserves_raw_samples_and_rejects_stale_data(self):
+        self.fill(1000)
+        self.stream.accept({'type':'sample','boot':1,'ms':self.tick+50,'raw':[1300]*4})
+        self.assertEqual(self.client.post('/api/zero',json={}).status_code,200)
+        self.assertEqual(self.client.get('/api/live').json['zeroed_raw'],[0]*4)
+        self.assertEqual(self.stream.samples[-1]['raw'],[1300]*4)
+        with patch('app.time.monotonic',return_value=time.monotonic()+2):
+            self.assertEqual(self.client.post('/api/zero',json={}).status_code,400)
+
+    def test_fault_or_active_assistance_cannot_become_zero_baseline(self):
+        self.fill(1000,armed=True)
+        self.assertIsNone(self.stream.zero_baseline)
+        self.assertEqual(self.client.post('/api/zero',json={}).status_code,400)
+        self.fill(1000,fault='sensor_rail')
+        self.assertIsNone(self.stream.zero_baseline)
+        self.assertEqual(self.client.post('/api/zero',json={}).status_code,400)
+
+    def test_zero_is_blocked_during_calibration(self):
+        self.start();self.fill()
+        self.assertEqual(self.client.post('/api/zero',json={}).status_code,400)
+
     def test_baseline_percent_without_invented_degrees(self):
         self.calibrate()
         self.fill(1500)

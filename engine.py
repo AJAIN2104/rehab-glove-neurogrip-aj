@@ -104,6 +104,15 @@ class Engine:
         endpoints = self.profile(pid)['curl']
         return [angle(r, [a, b, 0, 100]) for r, (a,b) in zip(raw, endpoints)] if endpoints else None
 
+    def relative_values(self, pid, raw, baseline):
+        """Signed change since connection, using saved slopes without changing them."""
+        profile = self.profile(pid)
+        calibration, endpoints = profile['calibration'], profile['curl']
+        angles = [round((r-base)*(c[3]-c[2])/(c[1]-c[0]), 2) if c else None
+                  for r,base,c in zip(raw,baseline,calibration)] if calibration else None
+        curl = [round(100*(r-base)/(b-a), 2) for r,base,(a,b) in zip(raw,baseline,endpoints)] if endpoints else None
+        return angles, curl
+
     def save_calibration(self, pid, open_poses, bent_poses):
         self.profile(pid)
         endpoints, calibrated = [], []

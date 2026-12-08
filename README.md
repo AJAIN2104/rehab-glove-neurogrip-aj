@@ -14,6 +14,12 @@ Create a user with the **+** button or **Create a user**. Open **Calibration**, 
 
 Data stays in local SQLite. Credentials stay in the ignored `.connection.json` file or local firmware configuration and are not sent back to the browser. Keep these local files private. The dashboard listens only on this computer's loopback interface; it is not an internet-hosted Site. The earlier native desktop window remains in `desktop.py` for reference; the shortcut opens the website.
 
+### Automatic startup zero
+
+On each new connection or ESP32 reboot, the first valid, unassisted reading sets an independent zero for every finger. Keep your hand at rest while connecting. The Overview cards display signed change from that pose: estimated degrees when measured calibration exists, relative curl percentage when only curl calibration exists, or ADC change before calibration. All four begin at zero. Opening past the starting pose may show negative values; the hand graphic clamps its depiction to 0–100% curl.
+
+**Zero sensors** sets the current pose to zero again without restarting. It is blocked during calibration, active assistance, stale data or sensor faults. Raw ADC data, stored calibration, training samples, practice calculations and servo thresholds are preserved. The raw ADC reading remains available in the live API and as a tooltip on the sensor change value. No firmware re-upload is needed for this display feature.
+
 ## Alternative terminal launcher
 
 After uploading the firmware once, double-click **Start Glove.cmd**. Python 3.10+ must be installed and available on PATH. On the first launch, keep your computer connected to the internet while it installs missing dependencies into a local virtual environment. Once the connection menu appears, join **RehabGlove** Wi-Fi. On later launches, simply join RehabGlove Wi-Fi and double-click the launcher.
@@ -182,4 +188,4 @@ python -m unittest discover -s tests -v
 
 Tests cover reversed dividers, measured and unmeasured baseline calibration, weak/unstable capture rejection, assistance interlocks, stale/duplicate/rebooted/gapped telemetry, session export, experimental matching and bounded practice candidates. Synthetic tests do not establish medical accuracy or real-user identification performance. Hardware validation still requires your actual glove.
 
-Development verification: 37 backend, launcher, connection and website tests passed. Browser checks covered a new user, straight/curl calibration, animated readings, a 10-second recording, reconnect and shutdown using an isolated synthetic-data workspace. The dashboard's desktop layout was visually checked and browser error logs were clear. Firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (937,303 bytes flash, 48,108 bytes globals). No firmware was uploaded and no physical glove or live AP/STA connection was tested.
+Development verification: 43 backend, launcher, connection and website tests passed, including startup zero for different ADC baselines, signed calibrated offsets, reboot resets, manual zero and fault/calibration interlocks. Browser checks covered a new user, straight/curl calibration, animated readings, a 10-second recording, reconnect and shutdown using an isolated synthetic-data workspace. The dashboard's desktop layout was visually checked and browser error logs were clear. Firmware compiled for `esp32:esp32:esp32` with ESP32 core 3.3.12 (937,303 bytes flash, 48,108 bytes globals). No firmware was uploaded and no physical glove or live AP/STA connection was tested.

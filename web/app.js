@@ -189,14 +189,17 @@ async function poll() {
     const preview=live.connected && state.mode==='Demo' && !live.curl_percent;
     $('hand-caption').textContent=preview?'Demo preview · Calibrate to personalize':live.curl_percent && live.connected?'Following your calibrated finger curl':'Calibrate your glove to follow your movement';
     for(let i=0;i<4;i++) {
-      const degrees=live.connected?live.angles_deg?.[i]:null;
-      const percent=live.connected?live.curl_percent?.[i]:null;
-      $(`value-${i}`).textContent=degrees!==null && degrees!==undefined?degrees.toFixed(0)+'°':percent!==null && percent!==undefined?percent.toFixed(0)+'%':'—';
-      $(`unit-${i}`).textContent=degrees!==null && degrees!==undefined?'estimated bend':percent!==null && percent!==undefined?'comfortable curl':'awaiting calibration';
-      $(`raw-${i}`).textContent='ADC '+(live.connected?live.sample.raw[i]:'—');
-      $(`percent-${i}`).textContent='Curl '+(percent!==null && percent!==undefined?percent.toFixed(0)+'%':'—');
-      $(`curl-${i}`).value=percent || 0;
-      targetCurl[i]=percent ?? (preview?Math.max(0,Math.min(100,(live.sample.raw[i]-1400)/8)):0);
+      const degrees=live.connected?live.relative_angles_deg?.[i]:null;
+      const percent=live.connected?live.relative_curl_percent?.[i]:null;
+      const delta=live.connected?live.zeroed_raw?.[i]:null;
+      const display=value=>(Math.abs(value)<.5?0:value).toFixed(0);
+      $(`value-${i}`).textContent=degrees!==null && degrees!==undefined?display(degrees)+'°':percent!==null && percent!==undefined?display(percent)+'%':delta!==null && delta!==undefined?display(delta):'—';
+      $(`unit-${i}`).textContent=degrees!==null && degrees!==undefined?'bend change from startup':percent!==null && percent!==undefined?'curl change from startup':delta!==null && delta!==undefined?'sensor change · ADC':'waiting for baseline';
+      $(`raw-${i}`).textContent='Change '+(delta!==null && delta!==undefined?display(delta)+' ADC':'—');
+      $(`raw-${i}`).title=live.connected?'Actual raw ADC: '+live.sample.raw[i]:'';
+      $(`percent-${i}`).textContent='Curl '+(percent!==null && percent!==undefined?display(percent)+'%':'—');
+      $(`curl-${i}`).value=Math.max(0,Math.min(100,percent || 0));
+      targetCurl[i]=Math.max(0,Math.min(100,percent ?? (preview && delta!==null && delta!==undefined?delta/8:0)));
     }
   } catch(error) {if(state.stopped)return;state.connected=false;$('connection-title').textContent='Local server unavailable';$('connection-subtitle').textContent='Open Rehab Glove from your Desktop again.';$('status-dot').classList.remove('connected');targetCurl.fill(0);}
   setTimeout(poll,250);
@@ -250,6 +253,7 @@ $('connection-form').addEventListener('submit',async event=>{
 });
 $('disconnect').addEventListener('click',safe(async()=>{requireIdle();await api('connection/disconnect',{});state.mode=null;notify('Glove disconnected.');}));
 $('stop').addEventListener('click',safe(async()=>{if(state.recording)cancelRecord();await api('stop',{});notify('Stop command sent. Use the physical release if tension remains.');}));
+$('zero-sensors').addEventListener('click',safe(async()=>{requireIdle();requireLive();await api('zero',{});notify('All four sensors zeroed at your current pose. Saved calibration is unchanged.');}));
 for(const id of ['new-profile-open','new-user-card','profile-create']) $(id).addEventListener('click',safe(async()=>{requireIdle();$('user-dialog').showModal();}));
 $('user-form').addEventListener('submit',safe(async event=>{event.preventDefault();requireIdle();const result=await api('profiles',{name:$('new-name').value.trim()});await loadProfiles(result.id);$('user-dialog').close();$('new-name').value='';notify('User created. You can now capture a baseline.');}));
 $('profile-select').addEventListener('change',safe(async()=>{requireIdle();await selectProfile($('profile-select').value);}));

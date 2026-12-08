@@ -29,6 +29,7 @@ class Stream:
         self.previous_ms = None
         self.command_sender = None
         self.calibration = None
+        self.zero_baseline = None
 
     def command(self, command):
         if self.command_sender:
@@ -51,12 +52,27 @@ class Stream:
                 return  # Repeated HTTP frames must not masquerade as fresh data.
             if boot != self.boot or (self.previous_ms is not None and ms < self.previous_ms):
                 self.samples.clear()
+                self.zero_baseline = None
             self.boot, self.previous_ms = boot, ms
             sample = {'t': time.monotonic(), 'device_ms': ms, 'raw': raw,
                       'armed': bool(packet.get('armed')), 'fault': packet.get('fault', '')}
             self.samples.append(sample)
             self.latest = sample
             self.error = None
+            if self.zero_baseline is None and not sample['armed'] and sample['fault'] in ('', 'physical_stop') and all(20 <= value <= 4075 for value in raw):
+                self.zero_baseline = list(raw)
+
+    def zero_now(self):
+        with self.lock:
+            sample = self.latest
+            if not sample or time.monotonic() - sample['t'] > 1:
+                raise ValueError('Connect the glove before zeroing sensors')
+            if self.calibration:
+                raise ValueError('Finish or cancel calibration before zeroing sensors')
+            if sample['armed'] or sample['fault'] not in ('', 'physical_stop') or any(not 20 <= value <= 4075 for value in sample['raw']):
+                raise ValueError('Stop assistance and resolve sensor faults before zeroing')
+            self.zero_baseline = list(sample['raw'])
+            return list(self.zero_baseline)
 
     def window(self, seconds):
         cutoff = time.monotonic() - seconds
@@ -164,13 +180,23 @@ def create_app(db_path=None, stream=None):
         with stream.lock:
             sample = dict(stream.latest) if stream.latest else None
             error = stream.error
+            baseline = list(stream.zero_baseline) if stream.zero_baseline is not None else None
         fresh = sample is not None and time.monotonic() - sample['t'] <= 1
         pid = request.args.get('profile_id', type=int)
         angles = engine.angles(pid, sample['raw']) if pid and fresh else None
         curl = engine.curl_percent(pid, sample['raw']) if pid and fresh else None
+        relative_angles, relative_curl = engine.relative_values(pid, sample['raw'], baseline) if pid and fresh and baseline is not None else (None, None)
+        zeroed = [round(value - base, 2) for value, base in zip(sample['raw'], baseline)] if fresh and baseline is not None else None
         return jsonify(connected=fresh, error=error, sample=sample, angles_deg=angles,
                        curl_percent=curl,
+                       zeroed_raw=zeroed, startup_baseline_raw=baseline,
+                       relative_angles_deg=relative_angles, relative_curl_percent=relative_curl,
+                       zero_note='Change from the initial connected pose; raw readings and saved calibration are unchanged',
                        angle_note='Estimated whole-sensor bend; not separate MCP/PIP/DIP joint angles')
+
+    @app.post('/api/zero')
+    def zero():
+        return jsonify(status='zeroed', startup_baseline_raw=stream.zero_now())
 
     @app.route('/api/profiles', methods=['GET', 'POST'])
     def profiles():
