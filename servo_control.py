@@ -13,8 +13,8 @@ def settings(rows):
     result = []
     for row in rows:
         rest, travel = finite(row['rest']), finite(row['travel'])
-        if not 0 <= rest <= 180 or not 1 <= abs(travel) <= 30 or not 0 <= rest + travel <= 180:
-            raise ValueError('Zero must be 0–180°, travel ±1–30°, and the end position 0–180°')
+        if not 0 <= rest <= 180 or not 1 <= abs(travel) <= 90 or not 0 <= rest + travel <= 180:
+            raise ValueError('Zero must be 0–180°, travel ±1–90°, and the end position 0–180°')
         result.append((round(rest), round(travel)))
     return result
 

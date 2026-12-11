@@ -65,6 +65,15 @@ class ServoTests(unittest.TestCase):
             self.assertEqual(self.start().status_code, 400)
         self.assertEqual(self.commands, [])
 
+    def test_travel_ninety_allowed_and_larger_rejected(self):
+        for rest, travel in ((0, 90), (90, -90)):
+            rows = [dict(rest=rest, travel=travel)] * 4
+            response = self.client.post('/api/servos/settings', json={'settings': rows})
+            self.assertEqual(response.status_code, 200, response.json)
+        for rest, travel in ((0, 91), (91, -91), (100, 90)):
+            rows = [dict(rest=rest, travel=travel)] * 4
+            self.assertEqual(self.client.post('/api/servos/settings', json={'settings': rows}).status_code, 400)
+
     def test_bounded_travel_and_stale_data(self):
         self.assertEqual(self.start(settings=[dict(rest=0, travel=180)]*4).status_code, 400)
         self.assertEqual(self.start(settings=[dict(rest=0, travel=-10)]*4).status_code, 400)

@@ -1,6 +1,6 @@
 # Servo zero and curl following
 
-Open **Servo assistance**. The SG90 starting reference follows the original code: 0° rest, increasing angles to pull, pins 26/27/14/25. Default travel is 10°, adjustable ±1° to ±30°. Verify direction and pulse range with the mechanism unloaded. This is a bench-control feature, not validated rehabilitation assistance.
+Open **Servo assistance**. The SG90 starting reference follows the original code: 0° rest, increasing angles to pull, pins 26/27/14/25. Default travel is 10°, adjustable ±1° to ±90°. Verify direction and pulse range with the mechanism unloaded. This is a bench-control feature, not validated rehabilitation assistance.
 
 1. Upload new firmware (`0.3.0-servo-follow`). Keep `ALLOW_ASSISTANCE=false` until bench setup; enable it explicitly in local `config.h` and upload when ready. Updating the source never enables motors automatically.
 2. Keep the glove off the hand and tendons disconnected or slack, with an independent power cutoff/release. The normally-closed GPIO23-to-GND stop loop must be closed. Use a suitable separate servo supply with shared ground; do not power four servos from ESP32 3.3V.

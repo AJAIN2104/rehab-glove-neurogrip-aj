@@ -64,7 +64,7 @@ bool command(const String &cmd) {
     if (armed || !ALLOW_ASSISTANCE || otaBusy || rebootAt ||
         sscanf(cmd.c_str(), "SET %d %f %f %f %f %n", &i, &rest, &travel, &a, &b, &used) != 5 ||
         used != (int)cmd.length() || i < 0 || i > 3 || !isfinite(rest) || !isfinite(travel) ||
-        !isfinite(a) || !isfinite(b) || rest < 0 || rest > 180 || fabsf(travel) < 1 || fabsf(travel) > 30 ||
+        !isfinite(a) || !isfinite(b) || rest < 0 || rest > 180 || fabsf(travel) < 1 || fabsf(travel) > 90 ||
         rest+travel < 0 || rest+travel > 180 || a < 0 || a > 4095 || b < 0 || b > 4095 || fabsf(b-a) < 1) return false;
     zeroDeg[i]=rest; travelDeg[i]=travel; openADC[i]=a; curlADC[i]=b;
     configuredMask |= 1 << i;

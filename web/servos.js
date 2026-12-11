@@ -2,14 +2,14 @@
 let servoToken=null, servoTimer=null, servoStarting=false, servoEpoch=0;
 names.forEach((name,i)=>{
   const row=document.createElement('div');row.className='servo-row';
-  row.innerHTML=`<label><input type="checkbox" id="servo-select-${i}"> ${name}</label><label>Zero (°)<input id="servo-rest-${i}" type="number" min="0" max="180" step="1" value="0"></label><label>Travel (°)<input id="servo-travel-${i}" type="number" min="-30" max="30" step="1" value="10"></label><button class="button" id="servo-zero-${i}">Move ${name} to zero</button><span id="servo-angle-${i}">Command: —</span>`;
+  row.innerHTML=`<label><input type="checkbox" id="servo-select-${i}"> ${name}</label><label>Zero (°)<input id="servo-rest-${i}" type="number" min="0" max="180" step="1" value="0"></label><label>Travel (°)<input id="servo-travel-${i}" type="number" min="-90" max="90" step="1" value="10"></label><button class="button" id="servo-zero-${i}">Move ${name} to zero</button><span id="servo-angle-${i}">Command: —</span>`;
   $('servo-rows').append(row);
   $('servo-zero-'+i).addEventListener('click',safe(()=>startServos('zero',[i])));
 });
 function readServos() {
   return names.map((_,i)=>{
     const rest=Number($('servo-rest-'+i).value), travel=Number($('servo-travel-'+i).value);
-    if(!Number.isInteger(rest)||!Number.isInteger(travel)||rest<0||rest>180||Math.abs(travel)<1||Math.abs(travel)>30||rest+travel<0||rest+travel>180)throw new Error('Use zero 0–180°, travel ±1–30°, with end angle inside 0–180°.');
+    if(!Number.isInteger(rest)||!Number.isInteger(travel)||rest<0||rest>180||Math.abs(travel)<1||Math.abs(travel)>90||rest+travel<0||rest+travel>180)throw new Error('Use zero 0–180°, travel ±1–90°, with end angle inside 0–180°.');
     return {rest,travel};
   });
 }
